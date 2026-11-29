@@ -218,13 +218,34 @@ def has_candidate(now: datetime | None = None) -> bool:
         return _available(_load(), now)
 
 
-def _pick(state: dict, now: datetime) -> dict | None:
+_SAID_RATIO = 0.62
+
+
+def _said_recently(text: str, lines: list[str] | None, ratio: float = _SAID_RATIO) -> str:
+    """这条是不是今天已经在群里说过了（包括她回「在干嘛」时顺口讲的那句）。
+
+    11-29 上午 11:40 有人说「大肥鱼干啥呢」，她答「下楼拿快递，看见三轮车倒车把塑料桩
+    撞倒了」；13:08 冷场分享又把同一个塑料桩讲了一遍，群里当场认定「分享模块有问题」。
+    现场比原话：detail 与当时那句的相似度是 0.909，无关闲聊都远低于 0.5，所以取 0.62。
+    """
+    body = _norm_text(text)
+    if len(body) < 8:
+        return ""
+    for line in lines or []:
+        other = _norm_text(str(line))
+        if len(other) >= 8 and SequenceMatcher(None, body, other).ratio() >= ratio:
+            return str(line)[:30]
+    return ""
+
+
+def _pick(state: dict, now: datetime, cands: list[dict] | None = None) -> dict | None:
     """挑一条来分享：越有意思、离现在越近，越容易被挑中。
 
     不做成「按时间顺序讲最早的」，因为早上 8 点那条往往是「赖床」——第一次开口就讲
     这个，群里只会得到一个「哦」。让模型自己打的 interest 分数参与抽签更自然。
+    ``cands`` 传进来时按它挑（调用方已经筛掉今天讲过的）。
     """
-    cands = _pending(state, now)
+    cands = _pending(state, now) if cands is None else cands
     if not cands:
         return None
     now_m = _now_minutes(now)
@@ -496,8 +517,12 @@ def mark_shared(at: str, text: str) -> None:
         _save(state)
 
 
-def compose(brain, group_id: str, recent_lines: list[str]) -> dict | None:
-    """走一遍：保证今天有剧情 → 挑一条能讲的 → 写一句群聊话。None 表示这轮不分享。"""
+def compose(brain, group_id: str, recent_lines: list[str], own_lines: list[str] | None = None) -> dict | None:
+    """走一遍：保证今天有剧情 → 挑一条能讲的 → 写一句群聊话。None 表示这轮不分享。
+
+    ``own_lines``：她今天在这个群说过的原话（含回「在干嘛」时的顺口一提）。挑之前先比一遍，
+    挑中的事今天要是已经讲过了就换一条——不然群里会看到同一件事两小时内讲两遍。
+    """
     if not settings.has_valid_api_key:
         return None
 
@@ -505,9 +530,24 @@ def compose(brain, group_id: str, recent_lines: list[str]) -> dict | None:
 
     now = datetime.now()
     state = ensure_today(brain, now)
+    said_pool = list(own_lines or []) + list(recent_lines or [])
     with _lock:
-        slot = _pick(state, now)
+        cands = _pending(state, now)
+        fresh: list[dict] = []
+        said: list[str] = []
+        for s in cands:
+            hit = _said_recently(str(s.get("detail") or "") or str(s.get("title") or ""), said_pool)
+            if hit:
+                said.append(hit)
+            else:
+                fresh.append(s)
+        if said:
+            logger.info("🗓️ 今日生活：%d 条今天群里已经讲过（%s），本轮从剩下 %d 条里挑",
+                        len(said), said[0], len(fresh))
+        slot = _pick(state, now, cands=fresh)
     if not slot:
+        if said:
+            logger.info("🗓️ 今日生活：今天的事都已经露过了，本轮不重复讲")
         return None
 
     avoid = [str(s.get("title") or "") for s in (state.get("slots") or []) if s is not slot]

@@ -2753,7 +2753,16 @@ class DaFeiYuBotCore:
             # 先抽签决定走哪条——生活线没有可讲的事（还没到点/今天讲完了）就自动退回上网。
             out = None
             if daily_life.wants_turn():
-                out = daily_life.compose(brain, group_id, lines)
+                # 她今天在这个群说过的原话：生活线挑故事前要比一遍，免得把上午答「在干嘛」
+                # 时讲过的那件事，两小时后又当新鲜事发一遍（11-29 塑料桩事件）。
+                day_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+                own_lines = [
+                    " ".join(str(r.get("content") or "").split())[:80]
+                    for r in pet_engine.get_recent_history(group_id, limit=120)
+                    if r.get("role") == "assistant"
+                    and float(r.get("created_ts") or 0) >= day_start
+                ]
+                out = daily_life.compose(brain, group_id, lines, own_lines=[o for o in own_lines if o])
                 if out:
                     daily_life.note_result("life")
                 else:
