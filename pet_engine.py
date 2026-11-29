@@ -383,6 +383,24 @@ class PetEngine:
         except (TypeError, ValueError, IndexError):
             return 0.0
 
+    def count_recent_messages(self, group_id: str, since_ts: float, role: str | None = None) -> int:
+        """最近一段时间里有多少条消息（可限定 role="user" 只看群友说的）。
+
+        用途：判断「群里现在有没有人」。她自己在空屋子里分享奇葩零食，
+        群里只会觉得这机器人开始自言自语（2026-11-29 复盘：0:35、8:00 各一条）。
+        """
+        sql = "SELECT COUNT(*) FROM chat_history WHERE group_id = ? AND created_ts >= ?"
+        args: list[Any] = [group_id, float(since_ts)]
+        if role:
+            sql += " AND role = ?"
+            args.append(role)
+        with self._lock:
+            row = self._conn.execute(sql, args).fetchone()
+        try:
+            return int(row[0] or 0)
+        except (TypeError, ValueError, IndexError):
+            return 0
+
     def get_recent_history(self, group_id: str, limit: int = 12) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(

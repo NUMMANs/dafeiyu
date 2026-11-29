@@ -438,6 +438,55 @@ class DaFeiYuBotCore:
             return hour >= start or hour < end
         return start <= hour < end
 
+    @staticmethod
+    def _parse_hhmm(text: str) -> int | None:
+        """「9:05」→ 545（当天第几分钟）。解析不了返回 None。"""
+        m = re.match(r"^\s*(\d{1,2})\s*[:：]\s*(\d{1,2})\s*$", text or "")
+        if not m:
+            return None
+        h, mi = int(m.group(1)), int(m.group(2))
+        if not (0 <= h <= 24 and 0 <= mi < 60):
+            return None
+        return min(h, 24) * 60 + mi
+
+    def _in_topic_window(self, now: float) -> bool:
+        """冷场找话题只在她「醒着、群里也该有人」的时段发生。
+
+        静默时段（QUIET 1:00~8:00）能挡住半夜，但挡不住 0:35 和 8:00:45 这种
+        擦着边界的时间点——2026-11-29 复盘里那两条自言自语就是这么发出去的。
+        这里给自主话题单独一条更窄的窗口（默认 9:00~23:30）。
+        """
+        spec = (settings.TOPIC_SHARE_ACTIVE_HOURS or "").strip()
+        if not spec:
+            return True
+        parts = re.split(r"\s*[-~—]\s*", spec)
+        if len(parts) != 2:
+            return True
+        start, end = self._parse_hhmm(parts[0]), self._parse_hhmm(parts[1])
+        if start is None or end is None or start == end:
+            return True
+        t = datetime.fromtimestamp(now)
+        cur = t.hour * 60 + t.minute
+        if start < end:
+            return start <= cur < end
+        return cur >= start or cur < end
+
+    def _topic_share_has_audience(self, group_id: str, now: float) -> bool:
+        """最近两小时群里有没有人说过话。空屋子不发话题（0 表示不检查）。"""
+        need = settings.TOPIC_SHARE_MIN_HUMANS_2H
+        if need <= 0:
+            return True
+        humans = pet_engine.count_recent_messages(group_id, now - 7200, role="user")
+        if humans < need:
+            logger.info(
+                "[%s] 🌐 群里近两小时只有 %d 条人话（要 %d 条），这会儿不自己找话题",
+                group_id,
+                humans,
+                need,
+            )
+            return False
+        return True
+
     def _is_lol_related(self, text: str) -> bool:
         """【已停用】原先用于"游戏话题 100% 必回"，现 L1 只认 @唤名，保留待恢复。"""
         low = text.lower()
@@ -2552,6 +2601,8 @@ class DaFeiYuBotCore:
         """
         if not settings.ENABLE_TOPIC_SHARE or self.is_quiet_hours():
             return
+        if not self._in_topic_window(now):
+            return
         with self._topic_lock:
             if group_id in self._topic_jobs:
                 return
@@ -2573,6 +2624,10 @@ class DaFeiYuBotCore:
             return
         # 自己刚说过话又没人接，就别再补一条——那正是「自说自话」
         if (now - self._last_bot_reply_ts.get(group_id, 0.0)) < max(1800, silence_sec):
+            return
+        # 空屋子别开话题：安静够久不等于有人在听
+        if not self._topic_share_has_audience(group_id, now):
+            self._last_topic_attempt_ts[group_id] = now
             return
         self._last_topic_attempt_ts[group_id] = now
         with self._topic_lock:
@@ -2613,6 +2668,20 @@ class DaFeiYuBotCore:
                 out = topic_bubble.compose(brain, group_id, lines)
                 if out:
                     daily_life.note_result("web")
+            # 同类话题限额：模型换个说法还是「奇葩零食」，字面避重拦不住。
+            # 今天这一大类已经讲过就先不发——宁可这轮沉默，也别让人觉得她只会吃。
+            if out:
+                kind = topic_bubble.topic_kind(f"{out.get('topic') or ''} {out.get('text') or ''}")
+                same = topic_bubble.kinds_today(group_id).count(kind) if kind else 0
+                if kind and same >= settings.TOPIC_SHARE_SAME_KIND_PER_DAY:
+                    logger.info(
+                        "[%s] 🌐 今天已讲过 %d 次「%s」类话题（这次是 %s），这轮不发了",
+                        group_id,
+                        same,
+                        kind,
+                        out.get("topic") or "",
+                    )
+                    out = None
             with self._topic_lock:
                 job = self._topic_jobs.get(group_id)
                 if job is None:

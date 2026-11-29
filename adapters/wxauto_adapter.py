@@ -11,6 +11,7 @@ from brain import split_human_bubbles
 from bot_core import bot_core
 from config import BASE_DIR, UPLOADS_DIR, settings
 import gitmeta
+import humanize
 from dsh_bridge import (
     build_job_report_file,
     collect_artifacts,
@@ -138,12 +139,27 @@ class WxAutoAdapter:
         gap *= random.uniform(0.85, 1.15)
         return max(settings.BUBBLE_GAP_MIN_SEC, min(settings.BUBBLE_GAP_MAX_SEC, gap))
 
-    def _send_bubbles(self, wx, texts: list[str], who: str, action: str = "发送") -> bool:
+    def _send_bubbles(
+        self,
+        wx,
+        texts: list[str],
+        who: str,
+        action: str = "发送",
+        lead_delay: float = 0.0,
+    ) -> bool:
         """按顺序发一串气泡，条与条之间留出真实的打字停顿。返回是否发出去过。
+
+        lead_delay：开口前还要等多久（`humanize.typing_delay` 算出来的「看到消息 +
+        起手打字」时间）。只对被点名那种秒回路径用——以前 3 秒就把一条 40 字的回复
+        甩出去，群里没人打字这么快。自己开话题时不用等，那是她已经想好了要说。
 
         这一串最多磨蹭十来秒：超过之后剩下的走最小间隔，否则一轮巡检（1 秒）
         会被一条长回复拖住，消息、定时任务都跟着晚。
         """
+        if lead_delay > 0:
+            lead_delay = min(lead_delay, settings.REPLY_THINK_MAX_SEC)
+            logger.info("[%s] ⌨️ 按人类的打字速度，%.1fs 后开口", who, lead_delay)
+            time.sleep(lead_delay)
         sent_any = False
         prev = ""
         started = time.time()
@@ -401,21 +417,13 @@ class WxAutoAdapter:
 
         bubbles = resp.get_bubbles()
         logger.info("[%s] 大肥鱼准备分段回复 %s (%d条): %s", group_name, sender, len(bubbles), resp.text[:80])
-        for idx, bubble in enumerate(bubbles):
-            if idx:
-                # 逐条发、条间按下一条之前的打字时间停顿（长度按上一条算）
-                time.sleep(self._bubble_gap(bubbles[idx - 1]))
-            chat.SendMsg(bubble)
+        # 被点名时是秒回路径（没有去抖那 4 秒），开口前补上「看到消息 + 打字」的时间
+        lead = humanize.typing_delay(resp.text, elapsed=time.time() - t0)
+        self._send_bubbles(wx, bubbles, group_name, "回复", lead_delay=lead)
 
         if resp.sticker_path and resp.sticker_path.is_file() and resp.sticker_path.stat().st_size > 0:
             time.sleep(0.3)
-            sticker_abs = str(resp.sticker_path.resolve())
-            if hasattr(chat, "SendFiles"):
-                send_res = chat.SendFiles(sticker_abs)
-                logger.info("[%s] 发送附件 [%s] 结果: %s", group_name, resp.sticker_path.name, send_res)
-            elif hasattr(chat, "SendImage"):
-                send_res = chat.SendImage(sticker_abs)
-                logger.info("[%s] 发送图片 [%s] 结果: %s", group_name, resp.sticker_path.name, send_res)
+            self._safe_send_file(wx, str(resp.sticker_path.resolve()), group_name, "发送配图")
 
     def run_forever(self) -> None:
         WeChat = None

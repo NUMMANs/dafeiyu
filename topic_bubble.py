@@ -118,6 +118,42 @@ def recent_topics_across(limit: int = 12) -> list[str]:
     return [str(it.get("topic") or "") for it in rows[-limit:] if it.get("topic")]
 
 
+# 话题过大类：模型换个词照样是同一类，光靠 recent_topics 的字面避重拦不住。
+# 2026-11-29 复盘：一天 5 次冷场，4 次是「奇葩零食」（土炒馍/胡豆/百洁布蛋糕/牛肉干），
+# 群友当场问「肥鱼怎么一整天都在想吃的」。
+_KIND_WORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("吃的", ("吃", "食", "味", "零食", "蛋糕", "牛肉干", "胡豆", "炒馍", "布丁",
+              "薯片", "奶茶", "泡面", "火锅", "烧烤", "糖", "饼", "辣条", "冰淇淋")),
+    ("游戏", ("游戏", "排位", "上分", "对局", "英雄", "版本", "大乱斗", "开黑", "副本", "关卡")),
+    ("数码装机", ("显卡", "cpu", "内存", "驱动", "装机", "显示器", "键盘", "主板", "笔记本", "手机")),
+)
+
+
+def topic_kind(text: str) -> str:
+    """粗分话题大类（吃的/游戏/数码装机）。认不出来返回空串，不参与限额。"""
+    low = (text or "").lower()
+    for kind, words in _KIND_WORDS:
+        if any(w in low for w in words):
+            return kind
+    return ""
+
+
+def kinds_today(group_id: str) -> list[str]:
+    """今天已经分享过的话题大类（按本地自然日算）。"""
+    today = time.strftime("%Y-%m-%d")
+    with _state_lock:
+        items = _load_state()["groups"].get(group_id) or []
+    kinds: list[str] = []
+    for it in items:
+        ts = float(it.get("ts") or 0)
+        if time.strftime("%Y-%m-%d", time.localtime(ts)) != today:
+            continue
+        kind = topic_kind(f"{it.get('topic') or ''} {it.get('text') or ''}")
+        if kind:
+            kinds.append(kind)
+    return kinds
+
+
 def _record_share(group_id: str, topic: str, text: str, source: str, link: str = "") -> None:
     with _state_lock:
         state = _load_state()

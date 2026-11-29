@@ -254,7 +254,8 @@ uvicorn.run(app, host=settings.WEB_HOST, port=settings.WEB_PORT)
 3. **图片解密**：`MediaDownloader.download_image(tier="full"/"best")`，最多 4 次、每次失败 `sleep(1.2)`；回退 `msg.download()`；再回退“content 就是本地路径”（`:138-182`）。
 4. **XML 解析**：处理微信引用回复 `type=57` 与合并转发 `type=19`，提取 `displayname` 作为 `quoted_sender`（`:58-120`）。
 5. **消息分发**：过滤 self/system/time/recall；群聊遵守 `GROUP_AT_ONLY`，私聊 `force_trigger=True`；图片消息与文本消息分别调用 `bot_core.handle_message`（`:220-266`）。
-6. **发送**：按 `resp.get_bubbles()` 逐条 `_send_bubbles`，条间按「上一条字数」等打字时间（`BUBBLE_GAP_BASE_SEC + 字数 × BUBBLE_GAP_PER_CHAR_SEC`，±15% 抖动，夹在 MIN/MAX）；附件优先 `SendFiles`，回退 `SendImage`（`:268-286`）。
+6. **发送**：按 `resp.get_bubbles()` 逐条 `_send_bubbles`，条间按「上一条字数」等打字时间（`BUBBLE_GAP_BASE_SEC + 字数 × BUBBLE_GAP_PER_CHAR_SEC`，±15% 抖动，夹在 MIN/MAX）；被点名这类秒回路径在开口前还要按 `humanize.typing_delay()` 补「看到消息 + 打字」时间（目标 = 基础 + 字数 × 每字时间，深夜 ×1.6，小概率「手上正忙」多等 5~11s）；附件优先 `SendFiles`，回退 `SendImage`（`:268-300`）。
+   > 冷场自主话题另有两道闸：`TOPIC_SHARE_ACTIVE_HOURS`（默认 9:00~23:30）与`TOPIC_SHARE_MIN_HUMANS_2H`（近两小时至少 1 条人话），另按大类限次（`TOPIC_SHARE_SAME_KIND_PER_DAY`，吃的/游戏/数码装机各 1 次/天）。
 7. **后台循环**（关键，见 3.11~3.13）：每 15s 取定时任务、每 300s 做主动冒泡与夜间养护、每 `AUTO_GIT_POLL_SEC` 检查 Git、每 5s 投递 DSH 完成结果（`:350-453`）。
 
 优点：

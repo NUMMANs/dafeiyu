@@ -127,6 +127,10 @@ class Settings:
     ENABLE_TOPIC_SHARE: bool = _parse_bool(os.getenv("ENABLE_TOPIC_SHARE"), True)
     TOPIC_SHARE_SILENCE_MIN: int = int(os.getenv("TOPIC_SHARE_SILENCE_MIN", "90"))
     TOPIC_SHARE_COOLDOWN_MIN: int = int(os.getenv("TOPIC_SHARE_COOLDOWN_MIN", "120"))
+    # 同一个大类（吃的/游戏/数码装机）一天最多分享几次。默认 1：
+    # 2026-11-29 复盘里一天 5 次冷场、4 次都是「奇葩零食」，群友直接问「怎么一整天都在想吃的」。
+    # 光靠提示词和主题词避重拦不住（换个词还是零食），这里在代码上兜一道。
+    TOPIC_SHARE_SAME_KIND_PER_DAY: int = int(os.getenv("TOPIC_SHARE_SAME_KIND_PER_DAY", "1"))
     # 分享时带原帖链接的概率（0~1，默认 0.35）：带链接更像「随手转发」，
     # 但每次都贴就像营销号，所以按概率来。热调键同名，归 0:15 感官任务管。
     TOPIC_SHARE_LINK_PROB: float = float(os.getenv("TOPIC_SHARE_LINK_PROB", "0.35"))
@@ -285,10 +289,29 @@ class Settings:
     # 分段发送的节奏：真人不会「嗒」一下把三条气泡同时甩出来，中间那段是打字时间。
     # 第 n 条发完到第 n+1 条之间 = 基础停顿 + 上一条字数 × 每字打字时间，再乘一点抖动。
     # 默认 0.5s + 0.075s/字（约等于手机上手打 13 字/秒），夹在 0.6~4.5 秒之间。
-    BUBBLE_GAP_BASE_SEC: float = _parse_float(os.getenv("BUBBLE_GAP_BASE_SEC"), 0.5)
-    BUBBLE_GAP_PER_CHAR_SEC: float = _parse_float(os.getenv("BUBBLE_GAP_PER_CHAR_SEC"), 0.075)
+    BUBBLE_GAP_BASE_SEC: float = _parse_float(os.getenv("BUBBLE_GAP_BASE_SEC"), 0.7)
+    BUBBLE_GAP_PER_CHAR_SEC: float = _parse_float(os.getenv("BUBBLE_GAP_PER_CHAR_SEC"), 0.11)
     BUBBLE_GAP_MIN_SEC: float = _parse_float(os.getenv("BUBBLE_GAP_MIN_SEC"), 0.6)
     BUBBLE_GAP_MAX_SEC: float = _parse_float(os.getenv("BUBBLE_GAP_MAX_SEC"), 4.5)
+
+    # 被点名（@她 / 叫「肥鱼」）时，开口前的「看到消息 + 起手打字」时间。
+    # 以前是收到消息直接回，实测 3 秒一条 —— 群里没人打字这么快，一眼就是自动回复。
+    # 目标时长 = 基础 + 回复字数 × 每字时间，减去已经花掉的生成时间（不叠加），再乘抖动。
+    REPLY_THINK_BASE_SEC: float = _parse_float(os.getenv("REPLY_THINK_BASE_SEC"), 2.0)
+    REPLY_THINK_PER_CHAR_SEC: float = _parse_float(os.getenv("REPLY_THINK_PER_CHAR_SEC"), 0.16)
+    REPLY_THINK_MAX_SEC: float = _parse_float(os.getenv("REPLY_THINK_MAX_SEC"), 12.0)
+    REPLY_THINK_JITTER: float = _parse_float(os.getenv("REPLY_THINK_JITTER"), 0.25)
+    # 深夜（00:00~07:30）人本来就迷糊，按这个系数放慢
+    REPLY_THINK_NIGHT_MULT: float = _parse_float(os.getenv("REPLY_THINK_NIGHT_MULT"), 1.6)
+    # 小概率「手上有事」多磨蹭一会儿：全都按字数精确定时，反而像定时器
+    REPLY_THINK_BUSY_PROB: float = _parse_float(os.getenv("REPLY_THINK_BUSY_PROB"), 0.07)
+    REPLY_THINK_BUSY_SEC: float = _parse_float(os.getenv("REPLY_THINK_BUSY_SEC"), 11.0)
+
+    # 冷场自己找话头的时段与在场条件（时:分）。留空表示不限时段。
+    TOPIC_SHARE_ACTIVE_HOURS: str = os.getenv("TOPIC_SHARE_ACTIVE_HOURS", "9:00-23:30").strip()
+    # 最近 2 小时里至少有几个人类发言，她才好开口；0 表示不检查。
+    # 群里一整天没人、她照发「刚看到个奇怪零食」= 对着空屋子说话。
+    TOPIC_SHARE_MIN_HUMANS_2H: int = int(os.getenv("TOPIC_SHARE_MIN_HUMANS_2H", "1"))
 
     WEB_HOST: str = os.getenv("WEB_HOST", "127.0.0.1").strip()
     WEB_PORT: int = int(os.getenv("WEB_PORT", "8765"))

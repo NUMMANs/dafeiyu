@@ -322,9 +322,14 @@ def _split_long_bubble(text: str, limit: int) -> list[str]:
             out.append(chunk)
             continue
         out.extend(_pack_pieces([x for x in _CLAUSE_END_RE.split(chunk) if x.strip()], limit))
-    # 整句一个标点都没有（比如连着一串字/链接）：只能硬切，否则又发成一大段
+    # 整句一个标点都没有（比如连着一串字/链接）：只能硬切，否则又发成一大段。
+    # 但切得太整齐会把词劈成两半（实测「是两点三十五发」/「的」），
+    # 只超一点点就留着，一条略长的气泡比一句断词更像人。
     final: list[str] = []
     for chunk in out:
+        if len(chunk) <= limit + 12:
+            final.append(chunk)
+            continue
         while len(chunk) > limit:
             final.append(chunk[:limit])
             chunk = chunk[limit:]
@@ -358,6 +363,11 @@ def _reflow_lines(raw: str, limit: int) -> list[str]:
     for line in raw.replace("\r", "").split("\n"):
         line = line.strip()
         if not line:
+            continue
+        # 模型偶尔在句子中间换行，把「…是两点三十五发」和「的」拆到两行。
+        # 以虚词开头的短碎片（≤4 字）直接接回上一段，不要当成一条新气泡。
+        if pieces and len(line) <= 4 and line[0] in "的了着吧啊呢吗哦呀嘛":
+            pieces[-1] = f"{pieces[-1]}{line}"
             continue
         pieces.extend(p.strip() for p in _BEAT_BREAK_RE.split(line) if p.strip())
 
