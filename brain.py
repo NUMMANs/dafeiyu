@@ -286,6 +286,54 @@ _SENT_END_RE = re.compile(r"(?<=[。！？!?…])")
 _CLAUSE_END_RE = re.compile(r"(?<=[，,、；;：:])")
 _TRAIL_JUNK = "，,、；;：:。 　"
 
+# 链接必须整条发出去。不特殊处理的话，`_CLAUSE_END_RE` 会在 `https://` 的冒号处断开、
+# `_SENT_END_RE` 会在查询串的 `?` 处断开、30 字上限还会把长链接拦腰硬切——
+# 2026-11-29 08:00 那条 gamersky 链接就是这么被拆成「https」「//www.gamersky.com/handbook/20」
+# 「2605/2145602.shtml」三条发出去的，点都点不开。
+# 做法：切之前把每条链接换成一个私有区占位符（长度 1，不含任何标点），切完再换回来。
+_URL_RE = re.compile(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+")
+_URL_TOKEN_BASE = 0xE000
+_URL_TRAIL_PUNCT = ".,;:!?。，；：！？、）】》\"'"
+
+
+def _mask_urls(text: str) -> tuple[str, dict[str, str]]:
+    """把链接换成单字符占位符，返回 (掩码后的文本, 占位符→链接)。"""
+    mapping: dict[str, str] = {}
+
+    def _sub(match: re.Match) -> str:
+        raw = match.group(0)
+        url = raw.rstrip(_URL_TRAIL_PUNCT)
+        token = chr(_URL_TOKEN_BASE + len(mapping))
+        mapping[token] = url
+        return token + raw[len(url):]
+
+    return _URL_RE.sub(_sub, text or ""), mapping
+
+
+def _restore_urls(bubbles: list[str], mapping: dict[str, str], limit: int) -> list[str]:
+    """把占位符换回真链接；换了之后太长就拆成「文字一条 + 链接一条」。"""
+    if not mapping:
+        return bubbles
+    out: list[str] = []
+    for bubble in bubbles:
+        if not any(ch in mapping for ch in bubble):
+            out.append(bubble)
+            continue
+        restored = "".join(mapping.get(ch, ch) for ch in bubble).strip()
+        # 占位符只按 1 个字算长度，换回真链接后可能远超上限。
+        # 一句话里夹着链接（「看这个 <链接> 笑死」）就整条发；只是一大段话末尾挂个链接，
+        # 就把文字和链接分成两条——跟人在微信里「说一句、甩个链接」的习惯一样，链接永远完整。
+        if len(restored) <= limit + 40:
+            out.append(re.sub(r"[ \t]{2,}", " ", restored))
+            continue
+        text_part = re.sub(
+            r"\s{2,}", " ", "".join(ch for ch in bubble if ch not in mapping)
+        ).strip(_TRAIL_JUNK)
+        if text_part:
+            out.append(text_part)
+        out.extend(mapping[ch] for ch in bubble if ch in mapping)
+    return out
+
 # 气泡默认值（可在 data/tuning.json 里热调，夜间感官任务管）
 BUBBLE_MAX_CHARS_DEFAULT = 30
 BUBBLE_MAX_COUNT_DEFAULT = 6
@@ -407,8 +455,18 @@ def split_human_bubbles(text: str) -> list[str]:
     max_chars = tuning.get_int("BUBBLE_MAX_CHARS", BUBBLE_MAX_CHARS_DEFAULT)
     max_count = max(1, tuning.get_int("BUBBLE_MAX_COUNT", BUBBLE_MAX_COUNT_DEFAULT))
 
+    # 链接先换成占位符：后面无论按标点、按长度怎么切，都不会动到链接本身
+    masked, url_map = _mask_urls(raw)
+    raw = masked
+
     if "||" in raw:
-        parts = [p.strip() for p in raw.split("||") if p.strip()]
+        # 她写了 `||` 就按她的编排走，但换行仍要单独拆开：模型常在最后一行甩链接。
+        parts = [
+            p.strip()
+            for chunk in raw.split("||")
+            for p in chunk.split("\n")
+            if p.strip()
+        ]
     else:
         parts = _reflow_lines(raw, max_chars)
 
@@ -422,14 +480,22 @@ def split_human_bubbles(text: str) -> list[str]:
     cleaned = [p.strip().rstrip(_TRAIL_JUNK) for p in expanded]
     cleaned = [p for p in cleaned if p]
     if not cleaned:
-        return [raw]
+        return _restore_urls([raw], url_map, max_chars) or [text.strip()]
 
     if len(cleaned) > max_count:
-        tail = "，".join(cleaned[max_count - 1:]).strip().rstrip(_TRAIL_JUNK)
-        cleaned = cleaned[: max_count - 1] + ([tail] if tail else [])
+        head = cleaned[: max_count - 1]
+        tail_items = cleaned[max_count - 1 :]
+        # 带链接的那条不参与合并：链接要整条独立发出去，不能被逗号接到别人后面
+        keep = [p for p in tail_items if any(ch in url_map for ch in p)]
+        joinable = [p for p in tail_items if not any(ch in url_map for ch in p)]
+        tail = "，".join(joinable).strip().rstrip(_TRAIL_JUNK)
+        cleaned = head + ([tail] if tail else []) + keep
+
+    cleaned = _restore_urls(cleaned, url_map, max_chars)
+    cleaned = [p for p in cleaned if p]
     if len(cleaned) > 1:
         logger.info("💬 气泡 %d 条: %s", len(cleaned), " ¦ ".join(cleaned))
-    logger.debug("💬 原文: %r", raw)
+    logger.debug("💬 原文: %r", text)
     return cleaned
 
 
@@ -873,6 +939,67 @@ class DaFeiYuBrain:
             return None
         return re.sub(r"\s+", " ", desc).strip()[:180]
 
+    def judge_image_worthy(
+        self, image_path: Path, sender: str = "", recent_lines: list[str] | None = None
+    ) -> tuple[bool, str, str]:
+        """纯图要不要接一句：一次视觉调用同时给出「图里是什么」和「她有没有话说」。
+
+        为什么合在一起：分开做要先花一次识图、再花一次判定，而且识图的 2600 token
+        深度思考很慢，纯图在群里是常事，不能每张都堵两条链路。
+        这里让她自己看、自己判断：她是个爱吃爱打游戏、说话短、爱损一句的群友——
+        看到游戏战绩/离谱截图/猫狗/吃的/群里的梗会有反应；风景、自拍、工作截图、
+        纯表情包、广告则基本无话可说。拿不准一律算没话说（fail-closed），
+        宁可不发，也别为了出声把图念一遍。
+
+        返回 (要不要接, 图里是什么, 理由)。
+        """
+        if not image_path.is_file():
+            return False, "", "图片文件不存在"
+        persona = load_card()[:400].replace("\n", " ")
+        context = "\n".join((recent_lines or [])[-6:]) or "（群里没人在说话）"
+        prompt = (
+            f"你在替微信群里的「{settings.BOT_NAME}」看图。她的人设片段：{persona}\n"
+            f"这张图是群友「{sender or '某人'}」刚发的。当时群里在聊：\n{context}\n\n"
+            "先看清图（小字、数字、战绩、截图里的对话都看），然后**只输出两行**，不要多余内容、不要解释：\n"
+            "第一行：这张图是什么。40 字以内，写清关键细节（谁/什么/关键文字或数字），只写事实不评论。\n"
+            "第二行：只写 YES 或 NO，不要写理由。\n\n"
+            "第二行问的是：她看到这张图，会不会有话想说（想损一句、想接梗、想追问）？\n"
+            "只要画面里有「一句话就能说出来的点」就给 YES，例如：\n"
+            "· 游戏战绩、离谱操作、抽象配装；\n"
+            "· 聊天/网页/手机截图里有槽点、有离谱报价或回复；\n"
+            "· 猫狗等动物，或者画面有点好笑、有点惨、有点反差（一个人被一群猫围着、东西坏得出奇、穿搭离谱）；\n"
+            "· 吃的、喝的；群里认识的人或大家玩过的梗；\n"
+            "· 行程、车票、外卖、快递、付款这类截图（通常能顺口问一句「你去哪」「又点这个」）。\n"
+            "这些给 NO：纯风景、看不出笑点的自拍和合影、工作或学习文档截图、纯表情包、"
+            "二创海报、广告、糊到看不清的图、必须看图讲解才能回应的图。\n"
+            "拿不准就写 NO。"
+        )
+        raw = _inspect_image_with_zhipu(image_path, prompt=prompt) or ""
+        if not raw:
+            return False, "", "识图没结果"
+        # 识图函数会把换行压成空格，模型也常自己写成「第一行：… 第二行：NO」。
+        # 所以不按行解析：整段里找最后一个 YES/NO 当结论，前面全是「图里是什么」。
+        flat = re.sub(r"第[一二三]行[：:]\s*", "", raw)
+        matches = list(re.finditer(r"(?<![A-Za-z])(YES|NO)(?![A-Za-z])", flat, flags=re.I))
+        if not matches:
+            logger.info("🎬 纯图判定没给 YES/NO，按没话说处理: %s", flat[:60])
+            return False, re.sub(r"\s+", " ", flat)[:160], "判定格式不对"
+        last = matches[-1]
+        verdict = last.group(1).upper()
+        summary = re.sub(r"\s+", " ", (flat[: last.start()] + " " + flat[last.end() :])).strip()
+        # 结论后面可能跟了一句理由（「YES 因为有猫」），留着也只是噪声，一起切掉
+        summary = re.sub(r"^[\s，。、；:：,.;-]+", "", summary)
+        summary = re.sub(r"[*`#]+", "", summary)[:160]
+        ok = verdict == "YES"
+        logger.info(
+            "%s 纯图判定 [%s] %s｜%s",
+            "🎬" if ok else "🙈",
+            sender or "-",
+            "有话说" if ok else "没话说",
+            summary[:50],
+        )
+        return ok, summary, verdict
+
     def inspect_image_detail(self, image_path: Path, question: str = "") -> str:
         """深度查看历史图片细节，优先智谱视觉，未配时回退 DeepSeek/自定义视觉模型。"""
         if not image_path.is_file():
@@ -986,6 +1113,8 @@ class DaFeiYuBrain:
         interest_hint: str = "",
         bg_note: str = "",
         job_report: str = "",
+        image_only: bool = False,
+        vision_note: str = "",
     ) -> BrainReply:
         if not settings.has_valid_api_key:
             if image_path is not None:
@@ -1069,27 +1198,54 @@ class DaFeiYuBrain:
                 if (image_sender and image_sender != sender)
                 else f"[{sender}] 发了张图"
             )
-            # 优先使用智谱免费深度思考视觉模型 glm-4.1v-thinking-flash 高精看图，再交给 DeepSeek 塔菲大脑自然回复
-            zhipu_vision_desc = _inspect_image_with_zhipu(image_path, text)
+            # 纯图路径在 bot_core 已经问过模型「这张图值不值得说」，识图结果直接传进来，
+            # 不重复调一次视觉（那一次要十几秒）。
+            zhipu_vision_desc = vision_note or _inspect_image_with_zhipu(image_path, text)
             if zhipu_vision_desc:
                 vision_summary = re.sub(r"\s+", " ", zhipu_vision_desc).strip()[
                     : tuning.get_int("VISION_SUMMARY_CHARS", 220)
                 ]
-                user_msg = (
-                    f"{owner_desc}"
-                    + (f"并说：{text}" if text.strip() else "")
-                    + f"\n\n（你的眼睛已经把这张图的细节看得一清二楚：\n{zhipu_vision_desc}\n请直接以{voice_hint}吐槽或回答，别说“根据视觉描述”）"
-                )
+                if image_only:
+                    # 纯图没人问她话：不是「解说这张图」，是「看到之后随口接一句」。
+                    # 老提示词写的是「简短吐槽或接梗」，模型就照着图复述一遍内容，
+                    # 群里看到的是一段图片说明——这也是 11-28 被吐槽「像看图说话」的来源。
+                    user_msg = (
+                        f"{owner_desc}，一句话没说，就是随手甩了张图。\n\n"
+                        f"（你扫了一眼，看到的是：{zhipu_vision_desc}）\n\n"
+                        "【任务：随口接一句】你不是在解说这张图，是在群里搭话。"
+                        "只写你看到之后脑子里冒出来的第一句反应：被哪个细节逗到、想起自己哪件类似的事、"
+                        "一句损话、或者一句追问。\n"
+                        "- 4~20 字为主，最多两条气泡（用 || 分隔）。\n"
+                        "- 严禁复述图里有什么：不许罗列画面、不许报文字/数字/KDA、"
+                        "不许写「这张图」「图上」「看得出来」「画面里」这种旁白。\n"
+                        "- 也不当裁判给结论、别评价构图和画质，损一句就收。\n"
+                        "- 不要 Markdown、不要表情符号堆砌、不要问「这是啥」。\n"
+                    )
+                else:
+                    user_msg = (
+                        f"{owner_desc}"
+                        + (f"并说：{text}" if text.strip() else "")
+                        + f"\n\n（你的眼睛已经把这张图的细节看得一清二楚：\n{zhipu_vision_desc}\n"
+                        "请直接以" + voice_hint + "回应，别说“根据视觉描述”；"
+                        "提一句图里的具体东西就够，别把图从上到下念一遍）"
+                    )
                 messages.append({"role": "user", "content": user_msg})
                 client = self._get_chat_client()
                 model = settings.DEEPSEEK_CHAT_MODEL
                 used_vision = True
             else:
-                user_prompt = (
-                    f"{owner_desc}并问：{text}\n（请先仔细辨认图里所有文字、数字、画面细节，再直接自然回答，别瞎猜也别用 Markdown 格式）"
-                    if text.strip()
-                    else f"{owner_desc}。请你仔细看清图里的文字和画面内容，像真群友一样简短吐槽或接梗（别瞎编图里没有的东西，别用 Markdown 格式）。"
-                )
+                if image_only:
+                    user_prompt = (
+                        f"{owner_desc}，没说话。别解说这张图，也别念图里的内容："
+                        "就用你自己的口气接一句，像真群友看到图随口搭话那样短。"
+                        "不要 Markdown，不要「这张图」这种旁白。"
+                    )
+                else:
+                    user_prompt = (
+                        f"{owner_desc}并问：{text}\n（请先仔细辨认图里所有文字、数字、画面细节，再直接自然回答，别瞎猜也别用 Markdown 格式）"
+                        if text.strip()
+                        else f"{owner_desc}。请你仔细看清图里的文字和画面内容，像真群友一样简短吐槽或接梗（别瞎编图里没有的东西，别用 Markdown 格式）。"
+                    )
                 data_url = _encode_image_data_url(image_path)
                 messages.append(
                     {
@@ -1193,6 +1349,9 @@ class DaFeiYuBrain:
                 max_tokens = 700
             else:
                 max_tokens = 4096 if (not used_vision and is_owner(sender)) else (800 if used_vision else 260)
+                if image_only:
+                    # 纯图就是搭一句，给多了它会开始解说
+                    max_tokens = 320
             kwargs: dict = {
                 "model": model,
                 "messages": messages,
@@ -2241,7 +2400,11 @@ class DaFeiYuBrain:
             "5. 时间要跟时段对得上：早上别在打排位，晚上别在挤地铁；\n"
             "6. interest 给 1~5 分，表示「这件事值不值得在群里说」，一天里最多两条打 4 分以上；\n"
             "7. title 不超过 16 字；detail 不超过 45 字，而且必须是说完整的一句话"
-            "（别写到一半断掉，宁可少说点）。\n"
+            "（别写到一半断掉，宁可少说点）；\n"
+            "8. 生活本来就重复：今天又赖床、又点外卖、又打大乱斗都很正常，不用刻意换花样。"
+            "但**每件事都要有一个当天才有的小插曲**——同一个活动，这次不一样在哪儿要看得出来"
+            "（排到什么样的队友、遇到什么怪人、买到什么味道、被什么打断）；"
+            "同类的日子可以再来，具体的那个点不能和上面列的前几天重样。\n"
             "只输出一个 JSON 对象，不要解释、不要用 Markdown 代码块、不要调用任何工具、"
             "不要读写文件：\n"
             '{"slots": [{"at": "09:40", "title": "...", "detail": "...", '
@@ -2300,18 +2463,30 @@ class DaFeiYuBrain:
             logger.warning("今日生活：生成失败: %s", exc)
             return []
 
-    def compose_life_share(self, event: dict, when_label: str, recent_lines: list[str]) -> dict:
+    def compose_life_share(
+        self, event: dict, when_label: str, recent_lines: list[str], twist_hint: str = ""
+    ) -> dict:
         """把「今天自己身上发生的一件小事」写成一句群聊话。
 
         和 ``compose_topic_share`` 的区别：那边有搜回来的材料可以核对，这边是编出来的一天，
         没有原文可比。所以闸门换成「具体」——必须说出在哪儿、什么东西、什么味道，
         含糊的（「今天遇到点好笑的事」）重写一遍，还含糊就这轮不发。
+
+        ``twist_hint``：这件事最近讲过了，要求换个插曲/角度重写（同一类日子可以再来，
+        但具体的那个点不能重样）。空串就是正常写。
         """
         if not settings.has_valid_api_key:
             return {}
         extra = tuning.judge_extra("life").strip()
         recent = "\n".join(recent_lines[-8:]) or "（最近没人说话）"
         detail = str(event.get("detail") or "").strip()
+        twist_block = (
+            f"【这条最近刚讲过】{twist_hint}\n"
+            "同一类日子可以再发生，但这次要说出「哪儿不一样」：换了什么人、什么意外、什么时间点。\n"
+            "别用上次那种句式和开头，也别只是把词换成近义词——要的是一个新的小插曲。\n"
+            if twist_hint
+            else ""
+        )
         prompt = (
             f"你是微信群里的「{settings.BOT_NAME}」，是群友不是助手。"
             f"现在是 {datetime.now().strftime('%m月%d日 %H:%M')}，群里安静了很久。\n"
@@ -2321,6 +2496,7 @@ class DaFeiYuBrain:
             f"【你的人设（只学语气，别照抄句子）】\n{load_card()[:900]}\n"
             f"【最近群聊】（只用来避免驴唇不对马嘴，别接着聊）\n{recent}\n"
             + (f"【额外偏好】{extra}\n" if extra else "")
+            + twist_block
             + "你想把这件事随口发到群里。要求：\n"
             "1. 只讲这一件事，1~2 句、20~45 字；\n"
             "2. 必须具体：在哪儿、买了什么、看到了什么、谁说了什么，得写出来；"

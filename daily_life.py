@@ -71,7 +71,14 @@ _ensure_inflight = False
 
 
 def _empty() -> dict:
-    return {"date": "", "slots": [], "recent": [], "life_miss": 0, "last_kind": ""}
+    return {
+        "date": "",
+        "slots": [],
+        "recent": [],
+        "shared_texts": [],
+        "life_miss": 0,
+        "last_kind": "",
+    }
 
 
 def _load() -> dict:
@@ -81,6 +88,7 @@ def _load() -> dict:
         data = json.loads(STATE_PATH.read_text(encoding="utf-8"))
         if isinstance(data, dict) and isinstance(data.get("slots"), list):
             data.setdefault("recent", [])
+            data.setdefault("shared_texts", [])
             return data
     except (OSError, json.JSONDecodeError) as exc:
         logger.warning("daily_life.json 读不出来，按空处理: %s", exc)
@@ -273,6 +281,42 @@ def _recent_titles(state: dict, limit: int = 24) -> list[str]:
     return rows[-limit:]
 
 
+# 一件事重复到什么程度才算「同一件事再说一遍」：
+# 0.8 很高，只抓「大乱斗连跪 / 大乱斗连输四把」这种本质同一件的；
+# 「又打了大乱斗」和「又吃了零食」这种正常的日常重复，0.45 那种旧阈值会误杀。
+_SAME_EVENT_OVERLAP = 0.8
+# 原话复读：只抓真正换了几个字的重复，「昨天队友全在送」和「今天遇到个情侣双排」不该算
+_SAME_SENTENCE_RATIO = 0.62
+
+
+def _repeat_hint(topic: str, text: str, avoid: list[str], past_texts: list[str]) -> str:
+    """这一条是不是「最近刚讲过的那件事」？是就返回一句给写手的提醒，不是返回空串。
+
+    2026-11-28 的教训：旧逻辑用 0.45 的相似度一票否决，于是「大乱斗连跪」被前一天的
+    「大乱斗连输四把」连带毙掉、「芥末薯片」被前一天的同一件事毙掉，两次都退回去讲网上的
+    别人的事——一天里她自己的生活一次都没露。人过的日子本来就重复，该管的不是「同类的事
+    又发生了」，而是「同一句话换个说法再讲一遍」。所以这里只拦真正的复读，
+    拦下来也不是丢弃，而是让它换个插曲重写一次（见 compose）。
+    """
+    if not topic and not text:
+        return ""
+    import topic_bubble
+
+    if topic:
+        for prev in avoid:
+            if prev and topic_bubble.is_repeat(topic, [prev], _SAME_EVENT_OVERLAP):
+                return f"「{prev}」这件事最近刚讲过。"
+    norm = _norm_text(text)
+    if len(norm) >= 8:
+        for prev in past_texts:
+            prev_norm = _norm_text(prev)
+            if len(prev_norm) < 8:
+                continue
+            if SequenceMatcher(None, prev_norm, norm).ratio() >= _SAME_SENTENCE_RATIO:
+                return f"上次你说的原话是「{prev[:24]}」，这次换个说法。"
+    return ""
+
+
 def _generate(brain, now: datetime, state: dict) -> list[dict]:
     """让模型编出今天这 8 件事。失败返回空列表，由调用方决定这轮不分享。
 
@@ -434,7 +478,11 @@ def note_result(kind: str) -> None:
 
 
 def mark_shared(at: str, text: str) -> None:
-    """这条已经讲过了：打上时间戳，顺带把原文留在 state 里方便事后核对。"""
+    """这条已经讲过了：打上时间戳，顺带把原文留在 state 里方便事后核对。
+
+    ``shared_texts`` 留最近 20 条原话：判「是不是把昨天的话换几个字再说一遍」得比原话，
+    比标题准得多（标题是概括，同类的事标题天然相似）。
+    """
     with _lock:
         state = _load()
         for slot in state.get("slots") or []:
@@ -442,6 +490,9 @@ def mark_shared(at: str, text: str) -> None:
                 slot["shared_at"] = datetime.now().timestamp()
                 slot["shared_text"] = (text or "")[:100]
                 break
+        if text:
+            texts = list(state.get("shared_texts") or []) + [str(text)[:120]]
+            state["shared_texts"] = texts[-20:]
         _save(state)
 
 
@@ -461,6 +512,7 @@ def compose(brain, group_id: str, recent_lines: list[str]) -> dict | None:
 
     avoid = [str(s.get("title") or "") for s in (state.get("slots") or []) if s is not slot]
     avoid += _recent_titles(state, 12)
+    past_texts = [str(t) for t in (state.get("shared_texts") or [])]
     when = _when_label(str(slot["at"]), now)
     event = {
         "at": slot["at"],
@@ -468,13 +520,40 @@ def compose(brain, group_id: str, recent_lines: list[str]) -> dict | None:
         "title": slot["title"],
         "detail": slot.get("detail") or "",
     }
-    out = brain.compose_life_share(event, when, recent_lines)
     max_chars = tuning.get_int("LIFE_MAX_CHARS", settings.LIFE_MAX_CHARS)
-    text = topic_bubble.clean_share_text(str(out.get("text") or ""), max_chars)
-    topic = " ".join(str(out.get("topic") or "").split())[:16] or str(slot["title"])[:16]
+
+    def _write(twist: str = "") -> tuple[dict, str, str]:
+        result = brain.compose_life_share(event, when, recent_lines, twist_hint=twist)
+        body = topic_bubble.clean_share_text(str(result.get("text") or ""), max_chars)
+        subj = " ".join(str(result.get("topic") or "").split())[:16] or str(slot["title"])[:16]
+        return result, body, subj
+
+    out, text, topic = _write()
     if not text:
-        logger.info("🗓️ 今日生活：模型没写出可用的话，本轮跳过（%s）", slot["title"])
-        return None
+        # 写手挂了也别让今天没有自己的事：直接用生活线里那句原始的 detail 顶上去
+        # （它本身已经是完整一句、也有具体细节），比退回去讲网上的别人的事强。
+        fallback = _slot_sentence(slot)
+        if len(fallback) >= 8:
+            logger.info("🗓️ 今日生活：写手没写出话，退回原始细节：%s", fallback[:40])
+            text = fallback[: max_chars]
+            topic = str(slot["title"])[:16]
+            out = {"mood": slot.get("mood") or "happy"}
+        else:
+            logger.info("🗓️ 今日生活：模型没写出可用的话，本轮跳过（%s）", slot["title"])
+            return None
+
+    # 和前几天撞了不丢稿，只要求「换个插曲重写一次」：
+    # 生活重复是正常的，丢掉整条才是问题（11-28 就是这么连丢两次、整天没讲自己的事）。
+    twist = _repeat_hint(topic, text, avoid, past_texts)
+    if twist:
+        logger.info("🗓️ 今日生活「%s」和最近讲过的太像（%s），让它换个插曲重写", topic, twist)
+        out2, text2, topic2 = _write(twist)
+        if text2 and not _repeat_hint(topic2, text2, avoid, past_texts):
+            out, text, topic = out2, text2, topic2
+            logger.info("🗓️ 今日生活：重写版换了插曲 → %s", text[:40])
+        else:
+            logger.info("🗓️ 今日生活：重写还是同一个说法，本轮跳过（%s）", slot["title"])
+            return None
 
     hit = topic_bubble.is_sensitive(f"{topic} {text}")
     if hit:
@@ -482,9 +561,6 @@ def compose(brain, group_id: str, recent_lines: list[str]) -> dict | None:
         return None
     if topic_bubble.is_vague(text):
         logger.info("🗓️ 今日生活：写得太含糊（没说清是什么），丢弃：%s", text[:40])
-        return None
-    if topic_bubble.is_repeat(topic, avoid):
-        logger.info("🗓️ 今日生活：「%s」和前几天说过的太像了，丢弃", topic)
         return None
 
     mark_shared(str(slot["at"]), text)

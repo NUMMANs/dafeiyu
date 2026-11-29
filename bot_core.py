@@ -314,6 +314,10 @@ class DaFeiYuBotCore:
         self._last_topic_attempt_ts: dict[str, float] = {}
         # 最近一小时发出去的图（时间戳），用来压住"连着刷图"
         self._sticker_sent_ts: list[float] = []
+        # 最近一小时因为「纯图」接话的时间戳：群友刷图时不能每张都点评
+        self._image_roast_ts: list[float] = []
+        # (群, 人) → 最近几张图的时间戳，判断「是不是在刷图」
+        self._image_burst: dict[tuple[str, str], list[float]] = {}
 
     def _maybe_pick_sticker(self, mood: str, caption: str | None = None, keyword: str = "") -> Path | None:
         return sticker_manager.pick_sticker(mood, caption=caption, keyword=keyword)
@@ -1416,20 +1420,87 @@ class DaFeiYuBotCore:
 
         return None
 
-    def _caption_image_async(self, group_id: str, image_path: Path) -> None:
-        """后台静默调用免费智谱视觉模型生成图片摘要并写回 SQLite 历史，不阻塞聊天主流程。"""
-        if not settings.ZHIPU_API_KEY or not image_path.is_file():
+    def _caption_image_async(self, group_id: str, image_path: Path, summary: str = "") -> None:
+        """后台静默生成图片摘要并写回 SQLite 历史，不阻塞聊天主流程。
+
+        summary 已经拿到（纯图判定时顺带识过图）就直接写，不再花一次视觉调用。
+        """
+        if not summary and not settings.ZHIPU_API_KEY:
+            return
+        if not image_path.is_file():
+            return
+        if summary:
+            pet_engine.update_history_content_by_image(group_id, str(image_path), summary)
             return
 
         def _worker() -> None:
             try:
-                summary = brain.summarize_image(image_path)
-                if summary:
-                    pet_engine.update_history_content_by_image(group_id, str(image_path), summary)
+                text = brain.summarize_image(image_path)
+                if text:
+                    pet_engine.update_history_content_by_image(group_id, str(image_path), text)
             except Exception:
                 pass
 
         threading.Thread(target=_worker, daemon=True).start()
+
+    # ------------------------------------------------------------------
+    # L5 纯图：抽中了还要问一句「她到底有没有话说」
+    # ------------------------------------------------------------------
+
+    def _image_roast_quota_ok(self) -> bool:
+        now = time.time()
+        self._image_roast_ts = [t for t in self._image_roast_ts if now - t < 3600]
+        return len(self._image_roast_ts) < settings.IMAGE_REPLY_MAX_PER_HOUR
+
+    def _note_image_burst(self, group_id: str, sender: str, now: float) -> int:
+        """记一张这个人刚发的图，返回 90 秒内他此前发过几张（用来判断是不是在刷图）。"""
+        key = (group_id, (sender or "").strip().lower())
+        window = max(30, settings.IMAGE_REPLY_BURST_SEC)
+        prior = [t for t in self._image_burst.get(key, []) if now - t <= window]
+        self._image_burst[key] = (prior + [now])[-6:]
+        return len(prior)
+
+    def _worth_roasting_image(
+        self, group_id: str, sender: str, image_path: Path, prior_images: int = 0
+    ) -> tuple[bool, str, str]:
+        """纯图要不要接一句。返回 (要不要, 图里是什么, 理由)。
+
+        老逻辑是「抽中 35% 就直接进回复」，模型拿到的指令是「简短吐槽或接梗」，
+        于是它照着识别结果复述一遍——群里看到的是图片说明，不是人在说话，
+        而且不管什么图都会说（风景、自拍、工作截图一样念）。
+        现在抽中之后还有三道闸：同人连发不逐张接、每小时限次、以及让模型自己判断
+        「这张图她有没有话说」；判不出来或没话说就不出声，图照样先写进历史。
+        """
+        now = time.time()
+        if prior_images >= 1:
+            logger.info(
+                "🎬 %s 在 %d 秒内连发图片（第 %d 张），这张不接",
+                sender,
+                settings.IMAGE_REPLY_BURST_SEC,
+                prior_images + 1,
+            )
+            return False, "", "同人连发"
+        if not self._image_roast_quota_ok():
+            logger.info(
+                "🎬 这一小时已经接了 %d 次纯图，这张不接", settings.IMAGE_REPLY_MAX_PER_HOUR
+            )
+            return False, "", "本小时额度用完"
+
+        recent = pet_engine.get_recent_history(group_id, limit=6)
+        lines = [
+            f"{settings.BOT_NAME if m.get('role') == 'assistant' else m.get('sender', '')}："
+            f"{(m.get('content') or '')[:40]}"
+            for m in recent
+            if (m.get("content") or "").strip()
+        ]
+        try:
+            ok, summary, why = brain.judge_image_worthy(image_path, sender=sender, recent_lines=lines)
+        except Exception as exc:  # noqa: BLE001 - 判定挂了就当没话说
+            logger.warning("纯图判定异常，按没话说处理: %s", exc)
+            return False, "", "判定异常"
+        if ok:
+            self._image_roast_ts.append(now)
+        return ok, summary, why
 
     def _pick_referenced_image(
         self,
@@ -1522,16 +1593,32 @@ class DaFeiYuBotCore:
             )
 
         # 2. 如果是图片消息，记录缓存、偷小梗图；不主动回复时也在后台静默生成图片摘要写入历史
+        image_only_wake = False
+        vision_note = ""
         if image_path is not None and image_path.is_file():
             self._recent_group_images[(group_id, sender)] = (image_path, now)
             sticker_manager.maybe_steal_meme(image_path)
-            # 若群里单纯发了张图没带文字：根据 force_trigger 或随机看图吐槽概率决定是否立刻回复
+            prior_images = self._note_image_burst(group_id, sender, now)
+            # 群里单纯发了张图没带文字：不是「抽中就念图」，而是先抽、再问她有没有话说
             if not clean_text:
-                image_reply_prob = tuning.get_float("IMAGE_REPLY_PROB", settings.AUTO_ROAST_IMAGE_PROB)
-                should_auto_roast = force_trigger or (random.random() < image_reply_prob)
-                if not should_auto_roast:
-                    self._caption_image_async(group_id, image_path)
-                    return BotResponse(should_reply=False)
+                if force_trigger:
+                    # 被 @ / 点名叫了，就是在跟她说话，不用再判值不值得
+                    image_only_wake = True
+                else:
+                    image_reply_prob = tuning.get_float(
+                        "IMAGE_REPLY_PROB", settings.AUTO_ROAST_IMAGE_PROB
+                    )
+                    if random.random() >= image_reply_prob:
+                        self._caption_image_async(group_id, image_path)
+                        return BotResponse(should_reply=False)
+                    ok, vision_note, why = self._worth_roasting_image(
+                        group_id, sender, image_path, prior_images
+                    )
+                    if not ok:
+                        logger.info("🎬 纯图这轮不接（%s），只留摘要", why)
+                        self._caption_image_async(group_id, image_path, summary=vision_note)
+                        return BotResponse(should_reply=False)
+                    image_only_wake = True
 
         # 只要本群有挂起的判定，就把停顿时钟往后推：群里还在连着说话就不判
         self._touch_pending(group_id, now, clean_text, sender)
@@ -1620,6 +1707,8 @@ class DaFeiYuBotCore:
             now=now,
             interest_angle=interest_angle,
             image_path=image_path,
+            image_only=image_only_wake,
+            vision_note=vision_note,
         )
 
     # ------------------------------------------------------------------
@@ -1959,6 +2048,8 @@ class DaFeiYuBotCore:
         image_path: Path | None = None,
         allow_image_lookup: bool = True,
         history_strip: list[str] | None = None,
+        image_only: bool = False,
+        vision_note: str = "",
     ) -> BotResponse:
         """
         「已决定回复」之后的统一流程：关联图片 → 调大脑 → 养成记账 → 挑表情包 → 写历史。
@@ -2022,6 +2113,9 @@ class DaFeiYuBotCore:
             interest_hint=interest_angle,
             # 后台还有活在跑时，告诉她一声，免得重复派活或假装做完了
             bg_note=self._bg_note(group_id),
+            # 纯图：她自己看过一遍、也已经认定「有话说」，这里只负责说，不再花一次识图
+            image_only=image_only and effective_image is not None,
+            vision_note=vision_note if effective_image is not None else "",
         )
 
         # 将识别到的图片内容摘要回写进历史，后续聊天不会失忆

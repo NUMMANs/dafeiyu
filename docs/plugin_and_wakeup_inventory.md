@@ -228,7 +228,7 @@ if image_path is None and not triggered:
 | 情况 | 行为 |
 |---|---|
 | 纯图片 + `force_trigger` | 直接锐评 |
-| 纯图片 + `random() < AUTO_ROAST_IMAGE_PROB (0.35)` | 锐评 |
+| 纯图片 + `random() < AUTO_ROAST_IMAGE_PROB (0.35)` + 「有没有话说」判定通过 | 随手接一句 |
 | 纯图片 + 未命中 | **不回复**，后台调智谱写摘要 |
 | 图片 + 文字 | 跳过 L2 / L3（`image_path is None` 不成立），但仍走 L1 |
 

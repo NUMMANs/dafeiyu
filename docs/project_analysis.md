@@ -324,7 +324,7 @@ uvicorn.run(app, host=settings.WEB_HOST, port=settings.WEB_PORT)
 `bot_core.py:694-841`：
 
 1. **写历史 + 情绪脉冲**：`pet_engine.append_history` 写入用户消息；`emotion_sm.on_user_message` 根据“夸/骂/笑/累”调整情绪（`:706-717`）。
-2. **图片处理**：写入 `_recent_group_images`（实际只写不读，见 6.9），`sticker_manager.maybe_steal_meme` 偷图；纯图片且未命中自动锐评概率（默认 0.35）时，后台线程调智谱生成图片摘要并回写历史，然后**不回复**（`:719-728`）。
+2. **图片处理**：写入 `_recent_group_images`，`sticker_manager.maybe_steal_meme` 偷图；纯图片时先抽概率（默认 0.35），抽中还要过 `_worth_roasting_image` 三道闸（同人 90 秒连发只接第一张、每小时最多 2 句、以及让视觉模型自己判「这张图她有没有话说」），没过就后台调智谱写摘要回历史、**不回复**；过了才进回复，提示词是「随口接一句」而不是「解说这张图」（`:1598-1621`、`brain.judge_image_worthy`）。
 3. **指令优先**：`_handle_command` 命中则写 assistant 历史并直接返回（`:730-741`）。
 4. **触发判定**：`_is_triggered`；若未直接命中，再看“120 秒对话粘性窗口”或“含代词（你/他/它/头像/AI…）”，满足则额外调用一次 LLM `is_talking_to_or_about_me` 做 YES/NO 判定（`:743-752`）。
 5. **未触发 → 主动冒泡判定**：HeartFlow 热力 ≥65、冷却到、非静默时段，才让大脑判断是否插嘴（`:754-755/843-891`）。
@@ -393,7 +393,8 @@ uvicorn.run(app, host=settings.WEB_HOST, port=settings.WEB_PORT)
 - **视觉分层**：智谱免费视觉做“眼睛”，DeepSeek 做“嘴”，既省 Token 又保留人设语气；智谱失败自动回退，符合“可用优先”。
 - **前置搜索**：用关键词预判代替一轮 tool_call，确实能降低延迟与 Token。
 - **Mood 标签**：用模型输出 `[MOOD:...]` 驱动表情包，比关键词硬匹配自然。
-- **气泡拆分**：`split_human_bubbles` 模拟真人连发，细节到位。
+- **气泡拆分**：`split_human_bubbles` 模拟真人连发，细节到位；链接会先换成单字符占位符再切，
+  切完整条还原——`https://` 的冒号、查询串的 `?`、30 字上限都不会再把链接拆碎（`:290-336`）。
 
 #### 3.5.3 主要问题
 
@@ -1257,7 +1258,9 @@ def register(tool: Tool) -> None:
 | `BOT_NAME` | `大肥鱼` | 触发名/展示名 | — |
 | `DEFAULT_PERSONA` | `fengge` | 默认人设 | — |
 | `GROUP_AT_ONLY` | `true` | 群聊仅 @/关键词触发 | 但 LOL/疑问句仍会自动触发 |
-| `AUTO_ROAST_IMAGE_PROB` | 默认 0.35 | 纯图自动锐评概率 | — |
+| `AUTO_ROAST_IMAGE_PROB` | 默认 0.35 | 纯图接话概率（抽中后还要过「有没有话说」判定） | — |
+| `IMAGE_REPLY_MAX_PER_HOUR` | 默认 2 | 纯图接话每小时上限 | — |
+| `IMAGE_REPLY_BURST_SEC` | 默认 90 | 同一个人连发图片时只接第一张 | — |
 | `STICKER_REPLY_PROB` | 默认 0.75 | 回复带表情包概率 | 网络抓图会拖慢回复 |
 | `ENABLE_WEB_SEARCH` | `true` | 联网搜索开关 | 串行多引擎，延迟高 |
 | `ENABLE_AGENT_TOOLS` | `true` | 桌面 Agent 开关 | **与空 Owner 组合极危险** |

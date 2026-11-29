@@ -67,6 +67,12 @@ class Settings:
     )
     GROUP_AT_ONLY: bool = _parse_bool(os.getenv("GROUP_AT_ONLY"), True)
     AUTO_ROAST_IMAGE_PROB: float = float(os.getenv("AUTO_ROAST_IMAGE_PROB", "0.35"))
+    # L5 纯图「接一句」的两道闸（2026-11-29 加）：
+    # 抽中之后还要先问一遍「这张图她到底有没有话说」，判断不过就不出声；
+    # 一小时最多接几句，防止群里刷图时她逐张点评。
+    IMAGE_REPLY_MAX_PER_HOUR: int = int(os.getenv("IMAGE_REPLY_MAX_PER_HOUR", "2"))
+    # 同一个人在这个时间窗内连发第 2 张图起不再接（刷图时只接第一张）
+    IMAGE_REPLY_BURST_SEC: int = int(os.getenv("IMAGE_REPLY_BURST_SEC", "90"))
     # 发不发图由她自己定：只有回复里写了 `[图:关键词]` 才发，代码不再按概率硬贴。
     # 留这个键是为了兼容老 .env，值已经不用了。
     STICKER_REPLY_PROB: float = float(os.getenv("STICKER_REPLY_PROB", "0"))
