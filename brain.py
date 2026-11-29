@@ -955,6 +955,9 @@ class DaFeiYuBrain:
         """
         if not image_path.is_file():
             return False, "", "图片文件不存在"
+        if not settings.ZHIPU_API_KEY:
+            # 没有免费视觉就没法「先看再判」：退回老行为，让回复路径自己用原生视觉看
+            return True, "", "无视觉密钥，按老逻辑接"
         persona = load_card()[:400].replace("\n", " ")
         context = "\n".join((recent_lines or [])[-6:]) or "（群里没人在说话）"
         prompt = (
