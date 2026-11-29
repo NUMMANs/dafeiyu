@@ -127,32 +127,20 @@ class Settings:
     PROACTIVE_MSG_THRESHOLD: int = int(os.getenv("PROACTIVE_MSG_THRESHOLD", "6"))
     PROACTIVE_COOLDOWN_SEC: int = int(os.getenv("PROACTIVE_COOLDOWN_SEC", "480"))
     ENABLE_SCHEDULED_BUBBLE: bool = _parse_bool(os.getenv("ENABLE_SCHEDULED_BUBBLE"), True)
-    # 冷场找话题：群里长时间没人说话时，自己上网找个感兴趣的东西分享到群里。
-    # 不设每日次数上限，只按「安静多久触发」「两次之间隔多久」控频（下面两个值可在
-    # data/tuning.json 里热调，归 0:15 感官任务管）。
+    # 每日游戏/科技/AI 精选简报 & 每周喜加一/史低（干实事，替代以前的冷场搜零食）
+    ENABLE_DAILY_BRIEF: bool = _parse_bool(os.getenv("ENABLE_DAILY_BRIEF"), True)
+    DAILY_BRIEF_HOUR: int = int(os.getenv("DAILY_BRIEF_HOUR", "19"))
+    DAILY_BRIEF_MINUTE: int = int(os.getenv("DAILY_BRIEF_MINUTE", "30"))
+    ENABLE_WEEKLY_FREEBIES: bool = _parse_bool(os.getenv("ENABLE_WEEKLY_FREEBIES"), True)
+
+    # 今日生活：给她一条「今天也在过日子」的线（见 daily_life.py，已彻底移除冷场搜零食）。
     ENABLE_TOPIC_SHARE: bool = _parse_bool(os.getenv("ENABLE_TOPIC_SHARE"), True)
     TOPIC_SHARE_SILENCE_MIN: int = int(os.getenv("TOPIC_SHARE_SILENCE_MIN", "90"))
-    TOPIC_SHARE_COOLDOWN_MIN: int = int(os.getenv("TOPIC_SHARE_COOLDOWN_MIN", "120"))
-    # 同一个大类（吃的/游戏/数码装机）一天最多分享几次。默认 1：
-    # 2026-11-29 复盘里一天 5 次冷场、4 次都是「奇葩零食」，群友直接问「怎么一整天都在想吃的」。
-    # 光靠提示词和主题词避重拦不住（换个词还是零食），这里在代码上兜一道。
-    TOPIC_SHARE_SAME_KIND_PER_DAY: int = int(os.getenv("TOPIC_SHARE_SAME_KIND_PER_DAY", "1"))
-    # 分享时带原帖链接的概率（0~1，默认 0.35）：带链接更像「随手转发」，
-    # 但每次都贴就像营销号，所以按概率来。热调键同名，归 0:15 感官任务管。
-    TOPIC_SHARE_LINK_PROB: float = float(os.getenv("TOPIC_SHARE_LINK_PROB", "0.35"))
-    # 今日生活：给她一条「今天也在过日子」的线（见 daily_life.py）。冷场时除了上网找话题，
-    # 也会讲讲今天自己身上发生的事——上午出门看见什么、晚上打游戏翻车。
-    # 每天的剧情是懒生成的：整天没机会冒泡就一次模型调用都不花。
+    TOPIC_SHARE_COOLDOWN_MIN: int = int(os.getenv("TOPIC_SHARE_COOLDOWN_MIN", "150"))
     ENABLE_DAILY_LIFE: bool = _parse_bool(os.getenv("ENABLE_DAILY_LIFE"), True)
-    # 冷场分享时走「今天生活」的概率（另一部分是上网找话题）。0.45 = 差不多一半一半。
     LIFE_SHARE_PROB: float = float(os.getenv("LIFE_SHARE_PROB", "0.45"))
-    # 生活分享正文最多多少字（超出按句截断）
     LIFE_MAX_CHARS: int = int(os.getenv("LIFE_MAX_CHARS", "60"))
-    # 今天的 8 件事由谁来编：
-    #   codebuddy = CodeBuddy CLI（走订阅额度，写出来的人味更足；CLI 不可用会自动退回 deepseek）
-    #   deepseek  = 直接用 DeepSeek 接口（快、稳，但文风偏「AI 编故事」）
     LIFE_WRITER: str = (os.getenv("LIFE_WRITER", "codebuddy").strip().lower() or "codebuddy")
-    # CodeBuddy 编一次生活线最多等多久（秒）。超时就退回 DeepSeek，别让冒泡线程卡死。
     LIFE_WRITER_TIMEOUT: int = max(30, int(os.getenv("LIFE_WRITER_TIMEOUT", "120")))
     # 静默期：默认只从凌晨 1 点睡到 8 点，0 点这段留着发每日统计
     QUIET_START_HOUR: int = int(os.getenv("QUIET_START_HOUR", "1"))

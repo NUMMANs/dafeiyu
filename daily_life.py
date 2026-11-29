@@ -289,22 +289,85 @@ _SAME_EVENT_OVERLAP = 0.8
 _SAME_SENTENCE_RATIO = 0.62
 
 
-def _repeat_hint(topic: str, text: str, avoid: list[str], past_texts: list[str]) -> str:
-    """这一条是不是「最近刚讲过的那件事」？是就返回一句给写手的提醒，不是返回空串。
+_URL_RE = re.compile(r"https?://\S+")
+_WS_RE = re.compile(r"[ \t\u3000]+")
+_PUNCT_RE = re.compile(r"[^\u4e00-\u9fffa-zA-Z0-9]")
+_VAGUE_RE = re.compile(
+    r"(一个|某个|某种|这个|那个|特别怪|很奇怪|奇奇怪怪)的?(味道|口味|东西|零食|游戏|地方|玩意)"
+    r"|什么[\u4e00-\u9fff]{0,3}(味|口味|东西|玩意|游戏|零食)"
+    r"|出了个什么"
+)
+_SENSITIVE_TERMS = (
+    "政治", "时政", "政府", "选举", "领导人", "外交部", "战争", "军事冲突", "导弹",
+    "地震", "洪水", "台风灾害", "事故", "伤亡", "遇难", "失联", "坠机", "凶杀", "自杀",
+    "疫情", "确诊病例", "疫苗", "癌症", "偏方", "治病", "疗效",
+    "股票", "基金", "加密货币", "比特币", "炒币", "彩票", "赌博", "网贷",
+    "明星", "绯闻", "塌房", "离婚", "出轨",
+    "女权", "男权", "地域黑", "移民",
+)
 
-    2026-11-28 的教训：旧逻辑用 0.45 的相似度一票否决，于是「大乱斗连跪」被前一天的
-    「大乱斗连输四把」连带毙掉、「芥末薯片」被前一天的同一件事毙掉，两次都退回去讲网上的
-    别人的事——一天里她自己的生活一次都没露。人过的日子本来就重复，该管的不是「同类的事
-    又发生了」，而是「同一句话换个说法再讲一遍」。所以这里只拦真正的复读，
-    拦下来也不是丢弃，而是让它换个插曲重写一次（见 compose）。
-    """
+
+def _bigrams(text: str) -> set[str]:
+    clean = _PUNCT_RE.sub("", (text or "").lower())
+    if len(clean) < 2:
+        return {clean} if clean else set()
+    return {clean[i : i + 2] for i in range(len(clean) - 1)}
+
+
+def _is_repeat(topic: str, avoid: list[str], threshold: float = 0.45) -> bool:
+    a = _bigrams(topic)
+    if not a:
+        return False
+    for prev in avoid:
+        b = _bigrams(prev)
+        if not b:
+            continue
+        if len(a & b) / max(1, min(len(a), len(b))) >= threshold:
+            return True
+    return False
+
+
+def _is_sensitive(text: str) -> str:
+    probe = (text or "").lower()
+    for term in _SENSITIVE_TERMS:
+        if term in probe:
+            return term
+    return ""
+
+
+def _is_vague(text: str) -> bool:
+    return bool(_VAGUE_RE.search(text or ""))
+
+
+def _clean_share_text(text: str, max_chars: int) -> str:
+    body = (text or "").replace("\r", "").strip()
+    if not body:
+        return ""
+    body = _URL_RE.sub("", body)
+    body = body.replace("**", "").replace("`", "").replace("##", "")
+    body = re.sub(r"[ \t]*\n+[ \t]*", " ", body)
+    body = _WS_RE.sub(" ", body)
+    body = re.sub(r"\s*[，,]\s*[，,]+", "，", body)
+    body = body.strip(" ，、；：")
+    if len(body) <= max_chars:
+        return body
+    out = ""
+    for part in re.split(r"(?<=[。！？!?；;])", body):
+        if len(out) + len(part) > max_chars:
+            break
+        out += part
+    out = out.strip()
+    if len(out) >= max_chars // 2:
+        return out
+    return body[: max_chars - 1].rstrip("，、；： ") + "…"
+
+
+def _repeat_hint(topic: str, text: str, avoid: list[str], past_texts: list[str]) -> str:
     if not topic and not text:
         return ""
-    import topic_bubble
-
     if topic:
         for prev in avoid:
-            if prev and topic_bubble.is_repeat(topic, [prev], _SAME_EVENT_OVERLAP):
+            if prev and _is_repeat(topic, [prev], _SAME_EVENT_OVERLAP):
                 return f"「{prev}」这件事最近刚讲过。"
     norm = _norm_text(text)
     if len(norm) >= 8:
@@ -501,8 +564,6 @@ def compose(brain, group_id: str, recent_lines: list[str]) -> dict | None:
     if not settings.has_valid_api_key:
         return None
 
-    import topic_bubble  # 复用清洗/闸门，避免两套规则各写一遍
-
     now = datetime.now()
     state = ensure_today(brain, now)
     with _lock:
@@ -524,14 +585,12 @@ def compose(brain, group_id: str, recent_lines: list[str]) -> dict | None:
 
     def _write(twist: str = "") -> tuple[dict, str, str]:
         result = brain.compose_life_share(event, when, recent_lines, twist_hint=twist)
-        body = topic_bubble.clean_share_text(str(result.get("text") or ""), max_chars)
+        body = _clean_share_text(str(result.get("text") or ""), max_chars)
         subj = " ".join(str(result.get("topic") or "").split())[:16] or str(slot["title"])[:16]
         return result, body, subj
 
     out, text, topic = _write()
     if not text:
-        # 写手挂了也别让今天没有自己的事：直接用生活线里那句原始的 detail 顶上去
-        # （它本身已经是完整一句、也有具体细节），比退回去讲网上的别人的事强。
         fallback = _slot_sentence(slot)
         if len(fallback) >= 8:
             logger.info("🗓️ 今日生活：写手没写出话，退回原始细节：%s", fallback[:40])
@@ -542,8 +601,6 @@ def compose(brain, group_id: str, recent_lines: list[str]) -> dict | None:
             logger.info("🗓️ 今日生活：模型没写出可用的话，本轮跳过（%s）", slot["title"])
             return None
 
-    # 和前几天撞了不丢稿，只要求「换个插曲重写一次」：
-    # 生活重复是正常的，丢掉整条才是问题（11-28 就是这么连丢两次、整天没讲自己的事）。
     twist = _repeat_hint(topic, text, avoid, past_texts)
     if twist:
         logger.info("🗓️ 今日生活「%s」和最近讲过的太像（%s），让它换个插曲重写", topic, twist)
@@ -555,11 +612,11 @@ def compose(brain, group_id: str, recent_lines: list[str]) -> dict | None:
             logger.info("🗓️ 今日生活：重写还是同一个说法，本轮跳过（%s）", slot["title"])
             return None
 
-    hit = topic_bubble.is_sensitive(f"{topic} {text}")
+    hit = _is_sensitive(f"{topic} {text}")
     if hit:
         logger.info("🗓️ 今日生活：内容命中敏感词「%s」，丢弃：%s", hit, text[:40])
         return None
-    if topic_bubble.is_vague(text):
+    if _is_vague(text):
         logger.info("🗓️ 今日生活：写得太含糊（没说清是什么），丢弃：%s", text[:40])
         return None
 

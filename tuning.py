@@ -68,16 +68,10 @@ BOUNDS: dict[str, tuple[float, float]] = {
     "TRIGGER_BURST_MAX_ITEMS": (2, 10),
     # 智谱看图成功后写进历史的描述字数；太短丢细节，太长会把 L3 历史撑肥。
     "VISION_SUMMARY_CHARS": (80, 400),
-    # 冷场找话题：群里安静多少分钟才允许上网找一条分享（调低 = 更容易开口）
+    # 生活线冒泡节流：群里安静多少分钟 / 两次间隔（已移除冷场搜零食）
     "TOPIC_SHARE_SILENCE_MIN": (30, 360),
-    # 同一群两次分享的间隔（分钟）。没有每日次数上限，靠这个控频。
     "TOPIC_SHARE_COOLDOWN_MIN": (20, 480),
-    # 分享正文最多多少字（超出按句截断）。群聊里 50 字上下最像真人。
-    "TOPIC_SHARE_MAX_CHARS": (30, 120),
-    # 分享时带原帖链接的概率（0~1）。调高 = 更像随手转发，调低 = 更像自己随口一说。
-    "TOPIC_SHARE_LINK_PROB": (0.0, 1.0),
-    # 今日生活：冷场分享里讲「今天自己身上的事」的概率（其余是上网找话题）。
-    # 调高 = 更像在过日子，调低 = 更像个资讯号。
+    # 今日生活：冷场分享里讲「今天自己身上的事」的概率
     "LIFE_SHARE_PROB": (0.0, 1.0),
     # 生活分享正文最多多少字
     "LIFE_MAX_CHARS": (30, 120),
@@ -109,8 +103,8 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "sense": (
         "IMAGE_REPLY_PROB", "PROACTIVE_ENERGY_MIN", "TRIGGER_DEBOUNCE_SEC",
         "TRIGGER_BURST_MAX_ITEMS", "VISION_SUMMARY_CHARS",
-        "TOPIC_SHARE_SILENCE_MIN", "TOPIC_SHARE_COOLDOWN_MIN", "TOPIC_SHARE_MAX_CHARS",
-        "TOPIC_SHARE_LINK_PROB", "LIFE_SHARE_PROB", "LIFE_MAX_CHARS",
+        "TOPIC_SHARE_SILENCE_MIN", "TOPIC_SHARE_COOLDOWN_MIN",
+        "LIFE_SHARE_PROB", "LIFE_MAX_CHARS",
         "BUBBLE_MAX_CHARS", "BUBBLE_MAX_COUNT",
     ),
     "mind": (
@@ -140,8 +134,6 @@ STEP_LIMITS: dict[str, float] = {
     "VISION_SUMMARY_CHARS": 60,
     "TOPIC_SHARE_SILENCE_MIN": 30,
     "TOPIC_SHARE_COOLDOWN_MIN": 30,
-    "TOPIC_SHARE_MAX_CHARS": 15,
-    "TOPIC_SHARE_LINK_PROB": 0.2,
     "LIFE_SHARE_PROB": 0.2,
     "LIFE_MAX_CHARS": 15,
     "BUBBLE_MAX_CHARS": 6,
@@ -277,7 +269,7 @@ def snapshot() -> dict[str, Any]:
         "interest_zone": _interest_zone(),
         "judges": {
             kind: judge_extra(kind)
-            for kind in ("l2", "l2_5", "tool_router", "topic_share", "life")
+            for kind in ("l2", "l2_5", "tool_router", "life")
         },
     }
 

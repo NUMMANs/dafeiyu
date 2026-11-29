@@ -39,7 +39,7 @@ from scheduler import scheduler
 import tuning
 from self_ops import git_pull_and_check, request_restart, self_edit_code
 from sticker_manager import is_local_custom, sticker_manager
-import topic_bubble
+import practical_brief
 
 logger = logging.getLogger(__name__)
 
@@ -1095,20 +1095,59 @@ class DaFeiYuBotCore:
             st = pet_engine.get_status()
             reply_text = (
                 f"🐋 【{settings.BOT_NAME}使用指南】\n"
-                f"• 群里只有 `@{settings.BOT_NAME}` 才会回复（不 @ 一律潜水）\n"
-                f"• 发图自动高清识图吐槽，发完图再叫大肥鱼必识别\n"
+                f"• 群里 `@{settings.BOT_NAME}` 或引用回复即唤醒，发图支持高清识图吐槽\n"
+                f"• `/简报` / `/资讯 [游戏|科技|AI]`：拉取最新游戏/科技/AI 省流简报（每天 19:30 自动发）\n"
+                f"• `/喜加一` / `/史低`：查本周 Epic 免费与 Steam 热门史低（每周四晚自动发）\n"
+                f"• `/总结 [条数]` / `/爬楼`：把刚才错过的群聊压成省流摘要\n"
+                f"• `/立flag 内容` / `/flag` / `/完结flag 编号` / `/翻车flag 编号`：群友 Flag 公开账本\n"
                 f"• `/投喂` / `/摸鱼` / `/状态` / `/鱼塘榜`：养鱼互动\n"
-                f"• `/记住 内容`：写进 L1 识海长期记忆\n"
-                f"• `/记忆` / `/日记` / `/写日记`：查看四层记忆统计与日记\n"
-                f"• `/统计`：查看 L2/L2.5 子代理调用次数与回复率（每天 0:00 自动出 txt）\n"
-                f"• `/定时` / `/取消定时 ID`：查看或取消定时任务\n"
-                f"• `/搜图 关键词`（或图片链接）：联网搜图并直接发群里\n"
-                f"• `/人设` / `/当前人设`：查看当前人设与自我进化记录\n"
-                f"• `/dsh 任务` / `/dsh 续 指令` / `/dsh状态`：派发独立后台 DSH 重任务（仅主人）\n"
-                f"• `/确认 码` / `/取消 码` / `/待确认`：审批或取消高危操作的群内二次确认\n"
-                f"• `/更新` / `/重启`：从 GitHub 拉取新代码并重启（仅主人）"
+                f"• `/记住 内容` / `/记忆` / `/日记` / `/写日记`：四层记忆与日记\n"
+                f"• `/统计`：查看 L2/L2.5 子代理调用统计\n"
+                f"• `/定时` / `/取消定时 ID`：定时提醒或 AI 定时任务\n"
+                f"• `/搜图 关键词`（或图片直链）：联网搜图并直接发群里\n"
+                f"• `/dsh 任务` / `/dsh 续 指令` / `/dsh状态`：派发独立后台重任务（仅主人）\n"
+                f"• `/确认 码` / `/取消 码` / `/待确认`：高危操作二次确认\n"
+                f"• `/更新` / `/重启`：拉取最新代码并重启（仅主人）"
             )
             return BotResponse(should_reply=True, text=reply_text, mood="happy", status=st)
+
+        brief_match = re.match(r"^/(?:简报|早报|资讯|新闻)(?:\s*(.*))?$", cmd)
+        if brief_match:
+            st = pet_engine.get_status()
+            cat = (brief_match.group(1) or "all").strip()
+            reply_text = practical_brief.build_daily_brief(brain, category=cat, manual=True)
+            return BotResponse(should_reply=True, text=reply_text, bubbles=[reply_text], mood="smug", status=st)
+
+        if cmd in ("/喜加一", "/白嫖", "/史低", "喜加一"):
+            st = pet_engine.get_status()
+            reply_text = practical_brief.build_freebies_brief(brain, manual=True)
+            return BotResponse(should_reply=True, text=reply_text, bubbles=[reply_text], mood="happy", status=st)
+
+        sum_match = re.match(r"^/(?:总结|爬楼|省流)(?:\s+(\d+))?$", cmd)
+        if sum_match:
+            st = pet_engine.get_status()
+            limit_n = int(sum_match.group(1)) if sum_match.group(1) else 120
+            reply_text = practical_brief.summarize_group_chat(brain, group_id, limit=limit_n)
+            return BotResponse(should_reply=True, text=reply_text, bubbles=[reply_text], mood="smug", status=st)
+
+        if cmd.startswith("/立flag") or cmd.startswith("/立Flag") or cmd.startswith("/立FLAG"):
+            st = pet_engine.get_status()
+            body = cmd[6:].strip()
+            ok_f, msg_f = practical_brief.add_flag(group_id, sender, body)
+            return BotResponse(should_reply=True, text=msg_f, mood="smug" if ok_f else "angry", status=st)
+
+        if cmd.lower() in ("/flag", "/查flag", "/flag榜", "查flag"):
+            st = pet_engine.get_status()
+            reply_text = practical_brief.list_flags(group_id)
+            return BotResponse(should_reply=True, text=reply_text, bubbles=[reply_text], mood="smug", status=st)
+
+        resolve_flag_match = re.match(r"^/(完结|完成|翻车)(?:flag|Flag|FLAG)\s+([A-Za-z0-9#]+)$", cmd)
+        if resolve_flag_match:
+            st = pet_engine.get_status()
+            verb, fid = resolve_flag_match.group(1), resolve_flag_match.group(2)
+            outcome = "failed" if verb == "翻车" else "done"
+            ok_r, msg_r = practical_brief.resolve_flag(group_id, fid, outcome=outcome)
+            return BotResponse(should_reply=True, text=msg_r, mood="happy" if ok_r else "smug", status=st)
 
         if cmd.startswith("/记住"):
             fact = cmd[3:].strip()
@@ -2683,27 +2722,72 @@ class DaFeiYuBotCore:
                     status=status,
                 )
 
-        # 3. 冷场找话题：安静够久就上网找个自己感兴趣的东西分享（后台线程搜索，结果下次巡检前取回）
+        # 3. 定时实事播报（每日游戏/科技/AI 简报、每周四晚喜加一）：异步抓取，不阻塞巡检
+        due_brief = practical_brief.due_scheduled_kind(group_id)
+        if due_brief:
+            self._maybe_start_practical_brief(group_id, status, due_brief, now)
+            return None
+
+        # 4. 仅保留生活线冒泡（已彻底移除冷场搜零食）
         self._maybe_start_topic_share(group_id, status, now)
         return None
 
-    def _maybe_start_topic_share(self, group_id: str, status: PetStatus, now: float) -> None:
-        """判定这一轮要不要「上网找话题」，要就起一个后台线程。
+    def _maybe_start_practical_brief(
+        self, group_id: str, status: PetStatus, kind: str, now: float
+    ) -> None:
+        with self._topic_lock:
+            if group_id in self._topic_jobs:
+                return
+            self._topic_jobs[group_id] = {"ts": now, "ready": False, "status": status}
 
-        不设每日次数上限（用户要求），只靠两道闸：群里真的安静够久、离上次尝试够远。
-        失败也记一次尝试时间，否则搜索挂掉时会每 5 分钟重试一遍，把搜索配额打光。
-        """
-        if not settings.ENABLE_TOPIC_SHARE or self.is_quiet_hours():
+        def _worker() -> None:
+            try:
+                practical_brief.mark_scheduled_done(group_id, kind)
+                if kind == "weekly_freebies":
+                    text = practical_brief.build_freebies_brief(brain, manual=False)
+                else:
+                    text = practical_brief.build_daily_brief(brain, category="all", manual=False)
+                with self._topic_lock:
+                    job = self._topic_jobs.get(group_id)
+                    if job is None:
+                        return
+                    if not text:
+                        self._topic_jobs.pop(group_id, None)
+                        return
+                    job.update(
+                        {
+                            "ready": True,
+                            "text": text,
+                            "topic": kind,
+                            "mood": "smug",
+                            "source": f"brief:{kind}",
+                        }
+                    )
+                logger.info("[%s] 📰 定时实事播报备好（%s，%d字）", group_id, kind, len(text))
+            except Exception as exc:
+                logger.warning("[%s] 定时实事播报异常 (%s): %s", group_id, kind, exc)
+                with self._topic_lock:
+                    self._topic_jobs.pop(group_id, None)
+
+        threading.Thread(
+            target=_worker,
+            daemon=True,
+            name=f"brief-{kind}-{group_id[:8]}",
+        ).start()
+
+    def _maybe_start_topic_share(self, group_id: str, status: PetStatus, now: float) -> None:
+        """判定这一轮要不要讲一条「今日生活线」（已移除冷场搜零食）。"""
+        if not settings.ENABLE_TOPIC_SHARE or not settings.ENABLE_DAILY_LIFE or self.is_quiet_hours():
             return
         if not self._in_topic_window(now):
+            return
+        if not daily_life.has_candidate():
             return
         with self._topic_lock:
             if group_id in self._topic_jobs:
                 return
         last_act = self._last_group_activity_ts.get(group_id)
         if last_act is None:
-            # 进程刚重启时没有基线：先用聊天记录里最后一条消息的时间
-            # （以前直接以此刻为起点，等于每次重连都重新等 60 分钟，冷场分享永远是 0 次）
             last_act = pet_engine.last_message_ts(group_id) or now
             self._last_group_activity_ts[group_id] = last_act
         silence_sec = tuning.get_int(
@@ -2716,10 +2800,8 @@ class DaFeiYuBotCore:
             return
         if (now - self._last_topic_attempt_ts.get(group_id, 0.0)) < cooldown_sec:
             return
-        # 自己刚说过话又没人接，就别再补一条——那正是「自说自话」
         if (now - self._last_bot_reply_ts.get(group_id, 0.0)) < max(1800, silence_sec):
             return
-        # 空屋子别开话题：安静够久不等于有人在听
         if not self._topic_share_has_audience(group_id, now):
             self._last_topic_attempt_ts[group_id] = now
             return
@@ -2730,17 +2812,12 @@ class DaFeiYuBotCore:
             target=self._topic_share_worker,
             args=(group_id, status),
             daemon=True,
-            name=f"topic-share-{group_id[:8]}",
+            name=f"life-share-{group_id[:8]}",
         ).start()
-        logger.info(
-            "[%s] 🌐 群里安静了 %.0f 分钟，想找个话头（生活线 %s）",
-            group_id,
-            (now - last_act) / 60,
-            "可用" if daily_life.has_candidate() else "今天暂时没有可讲的",
-        )
+        logger.info("[%s] 🗓️ 群里安静了 %.0f 分钟，准备讲一条今日生活", group_id, (now - last_act) / 60)
 
     def _topic_share_worker(self, group_id: str, status: PetStatus) -> None:
-        """后台线程：先看今天的生活线要不要讲，否则读最近聊天 → 出关键词 → 搜索 → 写一句话。"""
+        """后台线程：只跑今日生活线，绝不再回退去网上搜奇怪零食。"""
         try:
             rows = pet_engine.get_recent_history(group_id, limit=24)
             lines: list[str] = []
@@ -2749,37 +2826,13 @@ class DaFeiYuBotCore:
                 body = " ".join(str(r.get("content") or "").split())[:80]
                 if body:
                     lines.append(f"[{who}]: {body}")
-            # 两条路：讲今天自己身上发生的事（更像个活人），或者上网找条感兴趣的分享。
-            # 先抽签决定走哪条——生活线没有可讲的事（还没到点/今天讲完了）就自动退回上网。
-            out = None
-            if daily_life.wants_turn():
-                out = daily_life.compose(brain, group_id, lines)
-                if out:
-                    daily_life.note_result("life")
-                else:
-                    logger.info("[%s] 🗓️ 生活线这轮没写出来，改去网上找话题", group_id)
-            if out is None:
-                out = topic_bubble.compose(brain, group_id, lines)
-                if out:
-                    daily_life.note_result("web")
-            # 同类话题限额：模型换个说法还是「奇葩零食」，字面避重拦不住。
-            # 今天这一大类已经讲过就先不发——宁可这轮沉默，也别让人觉得她只会吃。
+            out = daily_life.compose(brain, group_id, lines)
             if out:
-                kind = topic_bubble.topic_kind(f"{out.get('topic') or ''} {out.get('text') or ''}")
-                same = topic_bubble.kinds_today(group_id).count(kind) if kind else 0
-                if kind and same >= settings.TOPIC_SHARE_SAME_KIND_PER_DAY:
-                    logger.info(
-                        "[%s] 🌐 今天已讲过 %d 次「%s」类话题（这次是 %s），这轮不发了",
-                        group_id,
-                        same,
-                        kind,
-                        out.get("topic") or "",
-                    )
-                    out = None
+                daily_life.note_result("life")
             with self._topic_lock:
                 job = self._topic_jobs.get(group_id)
                 if job is None:
-                    return  # 已被超时清理，迟到的结果不再发
+                    return
                 if not out:
                     self._topic_jobs.pop(group_id, None)
                     return
@@ -2792,19 +2845,14 @@ class DaFeiYuBotCore:
                         "source": out.get("source", ""),
                     }
                 )
-            logger.info(
-                "[%s] 🌐 冷场话题备好了（%s）：%s",
-                group_id,
-                out["topic"],
-                out["text"][:60],
-            )
-        except Exception as exc:  # noqa: BLE001 - 后台线程不能把异常抛给主循环
-            logger.warning("[%s] 冷场找话题后台任务异常: %s", group_id, exc)
+            logger.info("[%s] 🗓️ 生活线备好了（%s）：%s", group_id, out["topic"], out["text"][:60])
+        except Exception as exc:
+            logger.warning("[%s] 生活线后台任务异常: %s", group_id, exc)
             with self._topic_lock:
                 self._topic_jobs.pop(group_id, None)
 
     def poll_topic_share(self) -> list[tuple[str, BotResponse]]:
-        """主循环每秒调一次：把后台搜好的话题取回来，组装成要发的消息（发送仍在主线程）。"""
+        """主循环每秒调一次：把后台备好的定时简报或生活线取回来在主线程发送。"""
         now = time.time()
         ready: list[tuple[str, dict]] = []
         with self._topic_lock:
@@ -2813,14 +2861,15 @@ class DaFeiYuBotCore:
                     ready.append((gid, job))
                     self._topic_jobs.pop(gid, None)
                 elif (now - float(job.get("ts") or now)) > 240:
-                    self._topic_jobs.pop(gid, None)  # 卡死清理，避免这个群永远不再触发
-                    logger.warning("[%s] 冷场找话题超过 4 分钟没结果，放弃这一轮", gid)
+                    self._topic_jobs.pop(gid, None)
+                    logger.warning("[%s] 后台分享/简报超过 4 分钟没结果，放弃这一轮", gid)
         out: list[tuple[str, BotResponse]] = []
         for gid, job in ready:
             text = str(job.get("text") or "").strip()
             if not text:
                 continue
-            bubbles = split_human_bubbles(text)
+            is_brief = str(job.get("source") or "").startswith("brief:")
+            bubbles = [text] if is_brief else split_human_bubbles(text)
             mood = str(job.get("mood") or "happy")
             # 冷场分享的正文是后台线程直接拼的，没有她自己的 [图:xxx] 请求，就不配图
             sticker = None
