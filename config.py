@@ -127,11 +127,13 @@ class Settings:
     PROACTIVE_MSG_THRESHOLD: int = int(os.getenv("PROACTIVE_MSG_THRESHOLD", "6"))
     PROACTIVE_COOLDOWN_SEC: int = int(os.getenv("PROACTIVE_COOLDOWN_SEC", "480"))
     ENABLE_SCHEDULED_BUBBLE: bool = _parse_bool(os.getenv("ENABLE_SCHEDULED_BUBBLE"), True)
-    # 每日游戏/科技/AI 精选简报 & 每周喜加一/史低（干实事，替代以前的冷场搜零食）
+    # 每日游戏/科技/AI 精选简报 & 每周喜加一/史低（默认走 CodeBuddy 订阅额度，不可用时自动回退 DeepSeek）
     ENABLE_DAILY_BRIEF: bool = _parse_bool(os.getenv("ENABLE_DAILY_BRIEF"), True)
     DAILY_BRIEF_HOUR: int = int(os.getenv("DAILY_BRIEF_HOUR", "19"))
     DAILY_BRIEF_MINUTE: int = int(os.getenv("DAILY_BRIEF_MINUTE", "30"))
     ENABLE_WEEKLY_FREEBIES: bool = _parse_bool(os.getenv("ENABLE_WEEKLY_FREEBIES"), True)
+    BRIEF_WRITER: str = (os.getenv("BRIEF_WRITER", "codebuddy").strip().lower() or "codebuddy")
+    BRIEF_WRITER_TIMEOUT: int = max(30, int(os.getenv("BRIEF_WRITER_TIMEOUT", "150")))
 
     # 今日生活：给她一条「今天也在过日子」的线（见 daily_life.py，已彻底移除冷场搜零食）。
     ENABLE_TOPIC_SHARE: bool = _parse_bool(os.getenv("ENABLE_TOPIC_SHARE"), True)
@@ -230,9 +232,8 @@ class Settings:
     # 单个产出文件大小上限（MB），超过只发报告不发文件
     DSH_ARTIFACT_MAX_MB: int = max(1, int(os.getenv("DSH_ARTIFACT_MAX_MB", "20")))
 
-    # 工具执行后端：dsh（默认，行为不变）| codebuddy（本机 CodeBuddy CLI，走订阅额度）
-    # 只切换「谁来跑活」，派发/播报/回传产出这套外壳完全复用，出问题把值改回 dsh 即可。
-    TOOL_BACKEND: str = (os.getenv("TOOL_BACKEND", "dsh").strip().lower() or "dsh")
+    # 工具执行后端：codebuddy（默认，走订阅额度，找不到 CLI 时自动回退 dsh）| dsh
+    TOOL_BACKEND: str = (os.getenv("TOOL_BACKEND", "codebuddy").strip().lower() or "codebuddy")
     # CodeBuddy CLI 入口：.js/.mjs 走 node 直跑，.cmd/.bat 走 cmd /c；留空则自动探测
     CBC_BIN: str = os.getenv("CBC_BIN", "").strip()
     CBC_MODEL: str = os.getenv("CBC_MODEL", "deepseek-v4.1-flash").strip()

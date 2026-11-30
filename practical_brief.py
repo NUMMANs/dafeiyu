@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from config import BASE_DIR, settings
+from dsh_bridge import ask_codebuddy
 from memory import memory_store
 from pet_engine import pet_engine
 from web_search import web_search
@@ -92,15 +93,57 @@ def _strip_link_tags(material: str) -> str:
     return _LINK_TAG_RE.sub("", material or "").strip()
 
 
+def _use_codebuddy() -> bool:
+    return (settings.BRIEF_WRITER or "codebuddy").strip().lower() == "codebuddy"
+
+
+def _generate_text(
+    brain,
+    prompt: str,
+    *,
+    purpose: str,
+    temperature: float = 0.35,
+    max_tokens: int = 480,
+) -> str:
+    """默认走 CodeBuddy CLI（走订阅额度、可直接联网核实）；不可用/超时自动回退 DeepSeek。"""
+    if _use_codebuddy():
+        try:
+            raw = ask_codebuddy(
+                prompt,
+                timeout=settings.BRIEF_WRITER_TIMEOUT,
+                purpose=purpose,
+            )
+            if raw and raw.strip():
+                logger.info("🤖 %s 由 CodeBuddy 生成完成（%d字）", purpose, len(raw))
+                return raw.strip()
+            logger.info("🤖 %s：CodeBuddy 未返回内容，自动回退 DeepSeek", purpose)
+        except Exception as exc:
+            logger.warning("🤖 %s：CodeBuddy 调用异常（%s），自动回退 DeepSeek", purpose, exc)
+
+    if not settings.has_valid_api_key:
+        return ""
+    try:
+        resp = brain._create(
+            [{"role": "user", "content": prompt}],
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
+        return (resp.choices[0].message.content or "").strip()
+    except Exception as exc:
+        logger.warning("📰 %s：DeepSeek 回退调用失败: %s", purpose, exc)
+        return ""
+
+
 # ----------------------------------------------------------------------
 # 1. 每日游戏 / 科技 / AI 精选简报
 # ----------------------------------------------------------------------
 
 def build_daily_brief(brain, category: str = "all", manual: bool = False) -> str:
-    """联网抓取近期真实游戏/科技/AI大新闻，提炼 3~4 条直球省流简报。"""
-    if not settings.has_valid_api_key:
+    """联网抓取近期真实游戏/科技/AI大新闻，默认交由 CodeBuddy 核实并提炼 3~4 条省流简报。"""
+    use_cb = _use_codebuddy()
+    if not use_cb and not settings.has_valid_api_key:
         return "还没配 DEEPSEEK_API_KEY，暂时拉不了简报。" if manual else ""
-    if not settings.ENABLE_WEB_SEARCH:
+    if not use_cb and not settings.ENABLE_WEB_SEARCH:
         return "联网搜索未开启，拉不了最新资讯。" if manual else ""
 
     now = datetime.now()
@@ -131,38 +174,38 @@ def build_daily_brief(brain, category: str = "all", manual: bool = False) -> str
         focus = "游戏圈与科技/AI 圈过去 24~48 小时真正有含金量的大消息"
 
     materials: list[str] = []
-    for q in queries:
-        res = _search_safe(q, timeout=18.0, max_results=4)
-        if res and len(res) >= 40 and "未能" not in res:
-            materials.append(f"【检索：{q}】\n{_strip_link_tags(res)[:1600]}")
+    if settings.ENABLE_WEB_SEARCH:
+        for q in queries:
+            res = _search_safe(q, timeout=18.0, max_results=4)
+            if res and len(res) >= 40 and "未能" not in res:
+                materials.append(f"【初搜：{q}】\n{_strip_link_tags(res)[:1600]}")
 
-    if not materials:
+    if not materials and not use_cb:
         return "刚才联网没抓到够硬的新消息，过会儿再试。" if manual else ""
 
-    joined = "\n\n".join(materials)[:3600]
+    joined = "\n\n".join(materials)[:3600] if materials else "（初搜未返回结果，请直接联网搜索最新资讯）"
+    cb_hint = (
+        "你具备联网检索能力：请优先核实下面初搜资料，如信息不足或不够新，直接联网补充最新事实；"
+        "不要读写任何本地文件，直接输出最终简报正文。\n"
+        if use_cb
+        else ""
+    )
     prompt = (
         f"你是微信群里的「{settings.BOT_NAME}」，帮群友整理一份【{focus}】省流版。\n"
         f"今天是 {now.strftime('%Y-%m-%d')}。\n"
-        f"【联网抓到的原始资料】\n{joined}\n\n"
+        f"{cb_hint}"
+        f"【参考资料】\n{joined}\n\n"
         "整理要求：\n"
         "1. 只挑 3~4 条真正有信息量的大消息（新模型/降价/开源突破、重磅游戏发售/更新/赛事、硬核数码新品）；\n"
-        "2. 严格只写资料里真实出现的内容，绝不编造版本号、价格、日期或不存在的新闻；\n"
+        "2. 严格基于真实查到的内容，绝不编造版本号、价格、日期或不存在的新闻；\n"
         "3. 每条用「• 标题：1~2句省流人话（可带一句简短犀利评价）」格式，每条不超过 55 字；\n"
         "4. 禁写零食吃喝、明星八卦、敏感时政、水文章；不要用 Markdown 粗体/标题/反引号；\n"
-        "5. 如果资料里全是过时旧闻或广告毫无干货，只输出：NO_NEWS"
+        "5. 如果确实没有够格的大新闻，只输出：NO_NEWS"
     )
-    try:
-        resp = brain._create(
-            [{"role": "user", "content": prompt}],
-            temperature=0.35,
-            max_tokens=480,
-        )
-        raw = (resp.choices[0].message.content or "").strip()
-    except Exception as exc:
-        logger.warning("📰 生成每日简报失败: %s", exc)
+    raw = _generate_text(brain, prompt, purpose="daily-brief", temperature=0.35, max_tokens=480)
+    if not raw:
         return "生成简报时接口抽风了，稍后再试。" if manual else ""
-
-    if not raw or "NO_NEWS" in raw.upper():
+    if "NO_NEWS" in raw.upper():
         return "今天网上暂时没刷到够格发群的硬核大新闻。" if manual else ""
 
     cleaned = _clean_output(raw, max_len=650)
@@ -176,8 +219,9 @@ def build_daily_brief(brain, category: str = "all", manual: bool = False) -> str
 # ----------------------------------------------------------------------
 
 def build_freebies_brief(brain, manual: bool = False) -> str:
-    """检索本周 Epic 限免喜加一 + Steam 热门史低/免费领取。"""
-    if not settings.has_valid_api_key or not settings.ENABLE_WEB_SEARCH:
+    """检索本周 Epic 限免喜加一 + Steam 热门史低/免费领取（默认走 CodeBuddy）。"""
+    use_cb = _use_codebuddy()
+    if not use_cb and (not settings.has_valid_api_key or not settings.ENABLE_WEB_SEARCH):
         return "未开启联网搜索或未配置模型 Key，暂时查不了喜加一。" if manual else ""
 
     now = datetime.now()
@@ -187,37 +231,37 @@ def build_freebies_brief(brain, manual: bool = False) -> str:
         f"{ym} Steam 史低 免费 喜加一 促销 推荐",
     ]
     materials: list[str] = []
-    for q in queries:
-        res = _search_safe(q, timeout=18.0, max_results=4)
-        if res and len(res) >= 40 and "未能" not in res:
-            materials.append(f"【检索：{q}】\n{_strip_link_tags(res)[:1500]}")
+    if settings.ENABLE_WEB_SEARCH:
+        for q in queries:
+            res = _search_safe(q, timeout=18.0, max_results=4)
+            if res and len(res) >= 40 and "未能" not in res:
+                materials.append(f"【初搜：{q}】\n{_strip_link_tags(res)[:1500]}")
 
-    if not materials:
+    if not materials and not use_cb:
         return "刚才没搜到本周最新的限免/史低情报，稍后再试。" if manual else ""
 
+    joined = "".join(materials)[:3200] if materials else "（初搜未返回结果，请直接联网搜索本周 Epic 限免与 Steam 史低）"
+    cb_hint = (
+        "你可以直接联网补充核实本周最新的 Epic 免费游戏与 Steam 史低；不要读写任何本地文件，直接输出正文。\n"
+        if use_cb
+        else ""
+    )
     prompt = (
         f"你是微信群里的「{settings.BOT_NAME}」，帮群友整理本周「喜加一 / Steam 史低」省流清单。\n"
         f"今天是 {now.strftime('%Y-%m-%d')}。\n"
-        f"【联网资料】\n{''.join(materials)[:3200]}\n\n"
+        f"{cb_hint}"
+        f"【参考资料】\n{joined}\n\n"
         "要求：\n"
         "1. 挑出 2~4 个最值得领或最划算的游戏（优先本周 Epic 免费、Steam 限时免费、高口碑新史低）；\n"
         "2. 每条写清：游戏名 + 平台（Epic免费 / Steam史低价）+ 一句话评价（值不值得入库/啥类型）；\n"
-        "3. 严格依据资料，没写价格或截止时间就别瞎编；\n"
+        "3. 严格依据真实信息，没写价格或截止时间就别瞎编；\n"
         "4. 纯文本微信口吻，每条用「• 」开头，不用 Markdown 粗体或代码块；\n"
-        "5. 若资料里完全没有具体游戏名，只输出：NO_FREEBIES"
+        "5. 若确实查不到具体游戏名，只输出：NO_FREEBIES"
     )
-    try:
-        resp = brain._create(
-            [{"role": "user", "content": prompt}],
-            temperature=0.35,
-            max_tokens=420,
-        )
-        raw = (resp.choices[0].message.content or "").strip()
-    except Exception as exc:
-        logger.warning("🎁 生成喜加一情报失败: %s", exc)
+    raw = _generate_text(brain, prompt, purpose="weekly-freebies", temperature=0.35, max_tokens=420)
+    if not raw:
         return "查喜加一时接口抽风了。" if manual else ""
-
-    if not raw or "NO_FREEBIES" in raw.upper():
+    if "NO_FREEBIES" in raw.upper():
         return "暂时没扒到本周确切的喜加一游戏名。" if manual else ""
 
     cleaned = _clean_output(raw, max_len=600)
@@ -279,8 +323,8 @@ def mark_scheduled_done(group_id: str, kind: str, now: datetime | None = None) -
 # ----------------------------------------------------------------------
 
 def summarize_group_chat(brain, group_id: str, limit: int = 120) -> str:
-    """读取本群最近 N 条聊天记录，提炼一份给没看群的群友的爬楼省流摘要。"""
-    if not settings.has_valid_api_key:
+    """读取本群最近 N 条聊天记录，提炼一份给没看群的群友的爬楼省流摘要（默认走 CodeBuddy）。"""
+    if not _use_codebuddy() and not settings.has_valid_api_key:
         return "还没配模型 Key，暂时做不了爬楼总结。"
     cap = max(20, min(300, int(limit or 120)))
     rows = pet_engine.get_recent_history(group_id, limit=cap)
@@ -301,21 +345,14 @@ def summarize_group_chat(brain, group_id: str, limit: int = 120) -> str:
     prompt = (
         f"你是微信群里的「{settings.BOT_NAME}」，帮错过群聊的群友做一份「爬楼省流总结」。\n"
         f"【最近 {len(lines)} 条群聊记录】\n{transcript}\n\n"
-        "请用简洁利落的纯文本（禁用 Markdown 粗体/标题/代码块）输出：\n"
+        "请用简洁利落的纯文本（禁用 Markdown 粗体/标题/代码块，不要读写任何本地文件）输出：\n"
         "1. 聊了哪几件核心话题（2~4 条，用「• 」开头，每条一句话讲清结论或进展）；\n"
         "2. 如果有人约局、定了正事、或立了 flag，单独拎一句出来；没有就跳过；\n"
         "3. 最后加一句简短犀利的高光吐槽收尾。\n"
         "全文控制在 260 字以内，别编造记录里没有的事。"
     )
-    try:
-        resp = brain._create(
-            [{"role": "user", "content": prompt}],
-            temperature=0.4,
-            max_tokens=420,
-        )
-        raw = (resp.choices[0].message.content or "").strip()
-    except Exception as exc:
-        logger.warning("📋 爬楼总结失败: %s", exc)
+    raw = _generate_text(brain, prompt, purpose="chat-summary", temperature=0.4, max_tokens=420)
+    if not raw:
         return "总结接口抽风了，稍后再试。"
 
     cleaned = _clean_output(raw, max_len=550)
