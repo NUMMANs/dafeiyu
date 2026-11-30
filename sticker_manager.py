@@ -318,12 +318,20 @@ class StickerManager:
         )
         return render_caption_sticker(base, final_caption)
 
-    def pick_sticker(self, mood: str, caption: str | None = None, keyword: str = "") -> Path | None:
+    def pick_sticker(
+        self,
+        mood: str,
+        caption: str | None = None,
+        keyword: str = "",
+        local_only: bool = False,
+    ) -> Path | None:
         """挑一张表情包。只有她自己点名要图时才会走到这里（见 bot_core._resolve_sticker）。
 
         顺序：本地定制图（同情绪优先）→ 网络抓图 → 偷来的群友图 → 本地兜底。
         本地图是她自己的形象，风格不会跑偏，也不用过视觉审核，所以让它在最前面。
         keyword 是她写的 `[图:xxx]`：本地图轮空了，才拿它去网上搜。
+        local_only=True 跳过所有网络抓图/偷图，只在她自己的定制图里挑——
+        代码按概率「替她补一张」时走这条路，保证不会贴出别人家角色。
         """
         mood = (mood or "happy").lower().strip()
         if mood not in VALID_MOODS:
@@ -340,6 +348,9 @@ class StickerManager:
         # 2. 本地图都刚发过：大概率还是发本地（换个配字），小概率换张网络图透口气
         if local_mood and random.random() < settings.STICKER_LOCAL_FIRST_PROB:
             return self._local_sticker(random.choice(local_mood), mood, caption)
+
+        if local_only:
+            return self._local_fallback(mood, caption)
 
         # 3. 她自己点了题的图：按关键词去搜，命中率最高
         if keyword and settings.STICKER_WEB_FETCH_ON:
@@ -373,6 +384,10 @@ class StickerManager:
                 return chosen
 
         # 6. 兜底：这个情绪确实没图，其它情绪的本地定制图也认，总比不发强
+        return self._local_fallback(mood, caption)
+
+    def _local_fallback(self, mood: str, caption: str | None) -> Path | None:
+        """只在她自己的定制图里兜底（跨情绪借用），一张都没有就返回 None。"""
         fallback = self._collect_all()
         if not fallback:
             return None

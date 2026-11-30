@@ -319,13 +319,22 @@ class DaFeiYuBotCore:
         # (群, 人) → 最近几张图的时间戳，判断「是不是在刷图」
         self._image_burst: dict[tuple[str, str], list[float]] = {}
 
-    def _maybe_pick_sticker(self, mood: str, caption: str | None = None, keyword: str = "") -> Path | None:
-        return sticker_manager.pick_sticker(mood, caption=caption, keyword=keyword)
+    def _maybe_pick_sticker(
+        self,
+        mood: str,
+        caption: str | None = None,
+        keyword: str = "",
+        local_only: bool = False,
+    ) -> Path | None:
+        return sticker_manager.pick_sticker(
+            mood, caption=caption, keyword=keyword, local_only=local_only
+        )
 
     def _sticker_quota_ok(self) -> bool:
         now = time.time()
         self._sticker_sent_ts = [t for t in self._sticker_sent_ts if now - t < 3600]
-        return len(self._sticker_sent_ts) < settings.STICKER_MAX_PER_HOUR
+        cap = tuning.get_int("STICKER_MAX_PER_HOUR", settings.STICKER_MAX_PER_HOUR)
+        return len(self._sticker_sent_ts) < cap
 
     def _ensure_group_baselines(self, group_id: str, now: float | None = None) -> None:
         """把「群里最后一次动静」「我最后一次说话」从聊天记录补回内存。
@@ -400,16 +409,29 @@ class DaFeiYuBotCore:
         审核分两档：本地定制图（她自己的形象 + 压字成品）是自己家的白名单资产，
         默认不再过视觉审核（STICKER_LOCAL_AUDIT_ON 可恢复）；网络抓图和偷来的群友图
         照旧严格审核，不合格直接丢，宁可不发。
+
+        2026-11-30：她几乎从不写 `[图:xxx]`，一天零张图，群里看着很干。加一条
+        「自动补图」——没写标签时按 STICKER_REPLY_PROB 抽一次，抽中就从她自己的
+        本地定制图里补一张（local_only，绝不去网上抓别人家角色）。默认 0 = 保持原样，
+        夜间任务可以小步往上调。超过 45 字的长回复不补：那种是正经答题，贴图反而怪。
         """
         keyword = (keyword or "").strip()
-        if not keyword:
-            return None
+        auto = not keyword
+        prob = 0.0
+        if auto:
+            prob = tuning.get_float("STICKER_REPLY_PROB", settings.STICKER_REPLY_PROB)
+            if prob <= 0 or len((context or "").strip()) > 45 or random.random() >= prob:
+                return None
         if not self._sticker_quota_ok():
-            logger.info("🎭 想要图[%s]，但这一小时已经发够了 %d 张，跳过", keyword, settings.STICKER_MAX_PER_HOUR)
+            logger.info(
+                "🎭 想要图[%s]，但这一小时已经发够了 %d 张，跳过",
+                keyword or "自动补图",
+                tuning.get_int("STICKER_MAX_PER_HOUR", settings.STICKER_MAX_PER_HOUR),
+            )
             return None
-        path = self._maybe_pick_sticker(mood, caption=caption, keyword=keyword)
+        path = self._maybe_pick_sticker(mood, caption=caption, keyword=keyword, local_only=auto)
         if not path or not path.is_file():
-            logger.info("🎭 想要图[%s]，没挑到合适的", keyword)
+            logger.info("🎭 想要图[%s]，没挑到合适的", keyword or "自动补图")
             return None
         trusted = is_local_custom(path)
         need_audit = settings.STICKER_AUDIT_ON and (not trusted or settings.STICKER_LOCAL_AUDIT_ON)
@@ -426,9 +448,9 @@ class DaFeiYuBotCore:
                 return None
         self._sticker_sent_ts.append(time.time())
         logger.info(
-            "🎭 发图 [%s] 关键词=%s%s",
+            "🎭 发图 [%s] %s%s",
             path.name,
-            keyword,
+            f"自动补图（概率 {prob:.2f}）" if auto else f"关键词={keyword}",
             "（本地定制，免审）" if trusted and not need_audit else "",
         )
         return path

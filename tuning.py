@@ -93,6 +93,14 @@ BOUNDS: dict[str, tuple[float, float]] = {
     "BUBBLE_GAP_MIN_SEC": (0.2, 2.0),
     "BUBBLE_GAP_MAX_SEC": (1.5, 8.0),
 
+    # ---- 表情包频次（2026-11-30 从 config.py 挪进热调面）----
+    # 她自己没写 `[图:xxx]` 时，代码按这个概率替她补一张「本地定制图」。
+    # 0 = 严格听她的（现状：模型不写就永远没图）；调高 = 更像爱发表情包的人。
+    # 只补本地图（她自己的形象、免审），不会去网上抓——避免贴出别人家角色。
+    "STICKER_REPLY_PROB": (0.0, 0.5),
+    # 每小时最多发几张，防她连着刷图。调高 = 允许更密，调低 = 更克制。
+    "STICKER_MAX_PER_HOUR": (1, 12),
+
     # ---- 注入方式（夜间「记忆与人格」任务负责）----
     # L3 注文：后台工具读懂链接/图片后留下的话，每轮最多几条、每条多少字、总开关。
     "L3_NOTE_MAX_ITEMS": (1, 8),
@@ -121,6 +129,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
         "BUBBLE_MAX_CHARS", "BUBBLE_MAX_COUNT",
         "BUBBLE_GAP_BASE_SEC", "BUBBLE_GAP_PER_CHAR_SEC",
         "BUBBLE_GAP_MIN_SEC", "BUBBLE_GAP_MAX_SEC",
+        "STICKER_REPLY_PROB", "STICKER_MAX_PER_HOUR",
     ),
     "mind": (
         "RECALL_SCORE_THRESHOLD", "MIN_LITERAL_HITS", "RECALL_TOP_N", "RECALL_MAX_CHARS",
@@ -159,6 +168,8 @@ STEP_LIMITS: dict[str, float] = {
     "BUBBLE_GAP_PER_CHAR_SEC": 0.03,
     "BUBBLE_GAP_MIN_SEC": 0.2,
     "BUBBLE_GAP_MAX_SEC": 0.5,
+    "STICKER_REPLY_PROB": 0.05,
+    "STICKER_MAX_PER_HOUR": 1,
     "L3_NOTE_MAX_ITEMS": 1,
     "L3_NOTE_MAX_CHARS": 60,
     "L3_INJECT_ON": 1,
