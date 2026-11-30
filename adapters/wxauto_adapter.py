@@ -12,6 +12,7 @@ from bot_core import bot_core
 from config import BASE_DIR, UPLOADS_DIR, settings
 import gitmeta
 import humanize
+import tuning
 from dsh_bridge import (
     build_job_report_file,
     collect_artifacts,
@@ -133,11 +134,18 @@ class WxAutoAdapter:
         固定 0.15 秒的连发读起来像机器人在倒豆子；这里按上一条的字数算打字时间，
         再加 ±15% 抖动，长短句之间的节奏才不会一模一样。上下限兜住极端值：
         太短显得手速不似人类，太长（一条 60 字的气泡要 5 秒）群里会以为她掉线。
+
+        2026-11-30 起四个参数走 tuning（`data/tuning.json` 热调，归夜间 0:15 任务），
+        没配就用 config.py 的默认值——夜间任务改不动 .env，但能在这里小步调。
         """
         chars = len((prev_text or "").strip())
-        gap = settings.BUBBLE_GAP_BASE_SEC + chars * settings.BUBBLE_GAP_PER_CHAR_SEC
+        base = tuning.get_float("BUBBLE_GAP_BASE_SEC", settings.BUBBLE_GAP_BASE_SEC)
+        per_char = tuning.get_float("BUBBLE_GAP_PER_CHAR_SEC", settings.BUBBLE_GAP_PER_CHAR_SEC)
+        lo = tuning.get_float("BUBBLE_GAP_MIN_SEC", settings.BUBBLE_GAP_MIN_SEC)
+        hi = tuning.get_float("BUBBLE_GAP_MAX_SEC", settings.BUBBLE_GAP_MAX_SEC)
+        gap = base + chars * per_char
         gap *= random.uniform(0.85, 1.15)
-        return max(settings.BUBBLE_GAP_MIN_SEC, min(settings.BUBBLE_GAP_MAX_SEC, gap))
+        return max(lo, min(hi, gap))
 
     def _send_bubbles(
         self,
@@ -163,6 +171,8 @@ class WxAutoAdapter:
         sent_any = False
         prev = ""
         started = time.time()
+        gaps: list[float] = []
+        lengths: list[int] = []
         for idx, bubble in enumerate(texts):
             text = (bubble or "").strip()
             if not text:
@@ -170,11 +180,25 @@ class WxAutoAdapter:
             if idx and sent_any:
                 gap = self._bubble_gap(prev)
                 if time.time() - started > 12:
-                    gap = min(gap, settings.BUBBLE_GAP_MIN_SEC)
+                    gap = min(gap, tuning.get_float("BUBBLE_GAP_MIN_SEC", settings.BUBBLE_GAP_MIN_SEC))
+                gaps.append(gap)
                 time.sleep(gap)
             if self._safe_send(wx, text, who, action):
                 sent_any = True
                 prev = text
+                lengths.append(len(text))
+        # 气泡级的复盘证据：夜间任务只看 DB 拿不到「条与条之间等了多久」，
+        # 这里留一行就够它判断是像手打还是一口气倒豆子。
+        if sent_any and lengths:
+            logger.info(
+                "[%s] 🫧 气泡节奏：%d 条 × %s 字，条间 %s 秒，总 %.1fs（开口前 %.1fs）",
+                who,
+                len(lengths),
+                "/".join(str(n) for n in lengths),
+                "/".join(f"{g:.1f}" for g in gaps) or "0",
+                time.time() - started,
+                lead_delay,
+            )
         return sent_any
 
     def _clean_group_text(self, raw: str) -> str:

@@ -85,6 +85,13 @@ BOUNDS: dict[str, tuple[float, float]] = {
     # 微信里真人一条基本 10~30 字，超了不像打字像贴文；条数太多就是刷屏。
     "BUBBLE_MAX_CHARS": (12, 60),
     "BUBBLE_MAX_COUNT": (1, 8),
+    # 气泡之间的「打字停顿」：基础秒数 + 上一条字数 × 每字秒数。调高 = 更像一句句手打，
+    # 调低 = 更像一口气倒豆子。上下限兜住「手速不似人类」和「一条 60 字要等 5 秒像掉线」。
+    # 2026-11-30 从 config.py（.env 硬配）挪进热调面：夜间任务改不动 .env，但这里能小步调。
+    "BUBBLE_GAP_BASE_SEC": (0.3, 2.0),
+    "BUBBLE_GAP_PER_CHAR_SEC": (0.03, 0.25),
+    "BUBBLE_GAP_MIN_SEC": (0.2, 2.0),
+    "BUBBLE_GAP_MAX_SEC": (1.5, 8.0),
 
     # ---- 注入方式（夜间「记忆与人格」任务负责）----
     # L3 注文：后台工具读懂链接/图片后留下的话，每轮最多几条、每条多少字、总开关。
@@ -112,6 +119,8 @@ GROUPS: dict[str, tuple[str, ...]] = {
         "TOPIC_SHARE_SILENCE_MIN", "TOPIC_SHARE_COOLDOWN_MIN", "TOPIC_SHARE_MAX_CHARS",
         "TOPIC_SHARE_LINK_PROB", "LIFE_SHARE_PROB", "LIFE_MAX_CHARS",
         "BUBBLE_MAX_CHARS", "BUBBLE_MAX_COUNT",
+        "BUBBLE_GAP_BASE_SEC", "BUBBLE_GAP_PER_CHAR_SEC",
+        "BUBBLE_GAP_MIN_SEC", "BUBBLE_GAP_MAX_SEC",
     ),
     "mind": (
         "RECALL_SCORE_THRESHOLD", "MIN_LITERAL_HITS", "RECALL_TOP_N", "RECALL_MAX_CHARS",
@@ -146,6 +155,10 @@ STEP_LIMITS: dict[str, float] = {
     "LIFE_MAX_CHARS": 15,
     "BUBBLE_MAX_CHARS": 6,
     "BUBBLE_MAX_COUNT": 1,
+    "BUBBLE_GAP_BASE_SEC": 0.2,
+    "BUBBLE_GAP_PER_CHAR_SEC": 0.03,
+    "BUBBLE_GAP_MIN_SEC": 0.2,
+    "BUBBLE_GAP_MAX_SEC": 0.5,
     "L3_NOTE_MAX_ITEMS": 1,
     "L3_NOTE_MAX_CHARS": 60,
     "L3_INJECT_ON": 1,
