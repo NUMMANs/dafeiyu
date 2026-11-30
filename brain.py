@@ -335,8 +335,20 @@ def _restore_urls(bubbles: list[str], mapping: dict[str, str], limit: int) -> li
         out.extend(mapping[ch] for ch in bubble if ch in mapping)
     return out
 
-# 气泡默认值（可在 data/tuning.json 里热调，夜间感官任务管）
-BUBBLE_MAX_CHARS_DEFAULT = 30
+# 气泡默认值（可在 data/tuning.json 里热调）
+#
+# 2026-11-30 取消「超过 N 字强制切气泡」：以前默认 30 字一过，代码就不管她怎么编排，
+# 先按句末、再按逗号、最后硬切，切出来的断点常和她的语气对不上（一句话被拆成两半、
+# 或者本来一口气说完的事被劈开）。现在气泡断点交回她自己：她在 `||` 里打在哪儿，
+# 就断在哪儿；`BUBBLE_MAX_CHARS = 0` 表示完全不按字数切（默认）。
+# 这个键只留作兜底开关：万一她真一口气吐出一大坨（几百字），可以往上调；
+# 调到 ≥150 才恢复「按句末 → 逗号 → 硬切」的长度兜底，写 30/60 一律忽略。
+BUBBLE_MAX_CHARS_DEFAULT = 0
+# 低于这个值的「上限」一律当 0（不切）。留这道闸是因为夜间任务的历史提示词里
+# 还写着「默认 30 字、12~60」，万一它顺手把 30 写回来，行为也不能被悄悄掰回硬切。
+BUBBLE_FALLBACK_MIN = 150
+# 只在「换行碎片能不能接回上一条」时当上限用，不参与切分（原来借的是 30 字上限）。
+BUBBLE_JOIN_LIMIT = 200
 BUBBLE_MAX_COUNT_DEFAULT = 6
 
 
@@ -440,11 +452,12 @@ def _reflow_lines(raw: str, limit: int) -> list[str]:
 def split_human_bubbles(text: str) -> list[str]:
     """把一条回复拆成几条微信气泡，模拟真人手机打字连发。
 
-    拆分顺序（模型怎么编排、代码怎么兜底）：
-    1. 模型自己用 `||` 分段时，按 `||` 走——她编排的分段最自然，代码只管长度兜底；
+    拆分顺序（她怎么编排、代码怎么兜底）：
+    1. 模型自己用 `||` 分段时，按 `||` 走——她编排的分段最自然，代码原样接受；
     2. 没有 `||` 就按换行/空格重排（`_reflow_lines`）：断在半句的接回去，跨时段的两件事拆开；
-    3. 每一段再按 `BUBBLE_MAX_CHARS`（默认 30 字，tuning 可热调）拆：先句末，
-       再逗号，最后才硬切——保证发出去的每一条都不会是一大坨；
+    3. **不再按字数硬切**（2026-11-30）：`BUBBLE_MAX_CHARS` 默认 0，一条想多长就多长，
+       断点由她自己在 `||` 里控制。只有把它设到 ≥ `BUBBLE_FALLBACK_MIN`（150 字）时，
+       才恢复「句末 → 逗号 → 硬切」的长度兜底，用来治几百字一坨的失控；
     4. 最多 `BUBBLE_MAX_COUNT`（默认 6）条，超出的并进最后一条，防止刷屏。
 
     段与段之间的停顿不在这里做，由发送层（adapters/wxauto_adapter.py `_send_bubbles`）
@@ -455,6 +468,15 @@ def split_human_bubbles(text: str) -> list[str]:
         return []
     max_chars = tuning.get_int("BUBBLE_MAX_CHARS", BUBBLE_MAX_CHARS_DEFAULT)
     max_count = max(1, tuning.get_int("BUBBLE_MAX_COUNT", BUBBLE_MAX_COUNT_DEFAULT))
+    # 0（默认）= 不按字数切；只有 ≥ BUBBLE_FALLBACK_MIN 才启用长度兜底
+    soft_limit = max_chars if max_chars >= BUBBLE_FALLBACK_MIN else 0
+    if max_chars and not soft_limit:
+        # 有人（多半是旧提示词里的「默认 30 字」）把它写回来了：明确说一句已忽略，
+        # 夜里复盘搜日志能看见，不会再以为「调了没效果」。
+        logger.info(
+            "💬 BUBBLE_MAX_CHARS=%s 已忽略（低于 %s 视为不按字数切，断点归人格卡）",
+            max_chars, BUBBLE_FALLBACK_MIN,
+        )
 
     # 链接先换成占位符：后面无论按标点、按长度怎么切，都不会动到链接本身
     masked, url_map = _mask_urls(raw)
@@ -469,19 +491,24 @@ def split_human_bubbles(text: str) -> list[str]:
             if p.strip()
         ]
     else:
-        parts = _reflow_lines(raw, max_chars)
+        # 不切分时给一个宽松的合并上限：换行碎片该接回上一条的照样接回去
+        parts = _reflow_lines(raw, soft_limit or BUBBLE_JOIN_LIMIT)
 
     expanded: list[str] = []
     for part in parts:
         part = part.rstrip("。").strip()
-        if part:
-            expanded.extend(_split_long_bubble(part, max_chars))
+        if not part:
+            continue
+        if soft_limit:
+            expanded.extend(_split_long_bubble(part, soft_limit))
+        else:
+            expanded.append(part)
 
     # 真人微信聊天很少在每句话末尾打正式句号；顺便把断句留下的逗号尾巴收掉
     cleaned = [p.strip().rstrip(_TRAIL_JUNK) for p in expanded]
     cleaned = [p for p in cleaned if p]
     if not cleaned:
-        return _restore_urls([raw], url_map, max_chars) or [text.strip()]
+        return _restore_urls([raw], url_map, soft_limit or BUBBLE_JOIN_LIMIT) or [text.strip()]
 
     if len(cleaned) > max_count:
         head = cleaned[: max_count - 1]
@@ -492,7 +519,7 @@ def split_human_bubbles(text: str) -> list[str]:
         tail = "，".join(joinable).strip().rstrip(_TRAIL_JUNK)
         cleaned = head + ([tail] if tail else []) + keep
 
-    cleaned = _restore_urls(cleaned, url_map, max_chars)
+    cleaned = _restore_urls(cleaned, url_map, soft_limit or BUBBLE_JOIN_LIMIT)
     cleaned = [p for p in cleaned if p]
     if len(cleaned) > 1:
         logger.info("💬 气泡 %d 条: %s", len(cleaned), " ¦ ".join(cleaned))

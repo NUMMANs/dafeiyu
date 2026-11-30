@@ -16,6 +16,9 @@
 - ``mind``（记忆与人格）：L2 日记 / L3 注文 / L1 旧事怎么拼进上下文；
 - ``core``（原人格复盘脚本）：L2/L2.5 阈值与 L1 召回、工具路由。
 写 ``data/tuning.json`` 时请遵守 ``STEP_LIMITS`` 的单晚步长，别一夜把行为掰弯。
+
+例外（2026-11-30）：``BUBBLE_MAX_CHARS`` 默认 0 = 不按字数切气泡，断点全听人格卡里
+她自己的 ``||`` 编排。这个键留作「真失控时」的兜底开关，夜间任务不要主动去调它。
 """
 
 from __future__ import annotations
@@ -75,9 +78,12 @@ BOUNDS: dict[str, tuple[float, float]] = {
     "LIFE_SHARE_PROB": (0.0, 1.0),
     # 生活分享正文最多多少字
     "LIFE_MAX_CHARS": (30, 120),
-    # 气泡：单条最多多少字（超过按句号切）、一次回复最多几条。
-    # 微信里真人一条基本 10~30 字，超了不像打字像贴文；条数太多就是刷屏。
-    "BUBBLE_MAX_CHARS": (12, 60),
+    # 气泡：单条字数上限（2026-11-30 已把断点交回人格卡）。
+    # 0 = 不按字数切，她在 `||` 里打在哪儿就断在哪儿（默认）。
+    # 只有 ≥ 150 才真正生效（brain.BUBBLE_FALLBACK_MIN），低于 150 一律当 0——
+    # 防止有人（或夜间任务）顺手写个 30/60 就把「按字数硬切」偷偷加回来。
+    # 真生效时也只是「单条超过这个字数才按句末兜底切」，治的是几百字一坨的失控。
+    "BUBBLE_MAX_CHARS": (0, 400),
     "BUBBLE_MAX_COUNT": (1, 8),
     # 气泡之间的「打字停顿」：基础秒数 + 上一条字数 × 每字秒数。调高 = 更像一句句手打，
     # 调低 = 更像一口气倒豆子。上下限兜住「手速不似人类」和「一条 60 字要等 5 秒像掉线」。
@@ -162,7 +168,7 @@ STEP_LIMITS: dict[str, float] = {
     "TOPIC_SHARE_COOLDOWN_MIN": 30,
     "LIFE_SHARE_PROB": 0.2,
     "LIFE_MAX_CHARS": 15,
-    "BUBBLE_MAX_CHARS": 6,
+    "BUBBLE_MAX_CHARS": 50,
     "BUBBLE_MAX_COUNT": 1,
     "BUBBLE_GAP_BASE_SEC": 0.2,
     "BUBBLE_GAP_PER_CHAR_SEC": 0.03,
