@@ -134,14 +134,18 @@ PY tools/nightly_memory.py prune --dupes --meta --apply      # 确认清单没�
    所以不要再用「一次只回 1~3 条、每条 20 字内」这类旧判据去写人格卡；
    你能做的是性格层面的描述（「她一句话说一半就发出去，想到下半句再补一条」）。
 2. **配图**：`bot_core._resolve_sticker` / `_sticker_quota_ok` / `_maybe_pick_sticker`、
-   `sticker_manager.pick_sticker`、`brain._parse_mood` 的 `sticker_request`、`tuning.py` 的 `STICKER_*`、
-   操作卡的「## 配图申请」段。你能写的是「她是那种会随手甩个表情包的人 / 用图代替一句吐槽」，
-   **不要写具体频率数字**（那是热调面）。
-3. **微信自带表情**：`brain.finalize_bubbles` / `limit_emoji` / `maybe_add_emoji` / `_emoji_spans` /
-   `MOOD_EMOJI`、`tuning.py` 的 `EMOJI_*`。性格层面可以写「她打字随意，偶尔甩个表情」，
-   不要写「每句都带表情」。
+   `sticker_manager.pick_sticker`、`brain._parse_mood` 的 `sticker_request`、`tuning.py` 的
+   `STICKER_MAX_PER_HOUR`、操作卡的「## 配图申请」段。
+   **2026-11-30 晚起「自动补图」已被用户要求删除**：她没写 `[图:关键词]` 就是纯文字发出去，
+   没有任何概率兜底。所以别再写「她随手就会配张图」这种暗示，也不要把「多发图」当成要修的问题；
+   你可以写「想发表情包的时候会自己写 `[图:…]`」这类性格描述，**不要写具体频率数字**。
+3. **微信自带表情**：`brain.finalize_bubbles` / `limit_emoji` / `_emoji_spans`、
+   `tuning.py` 的 `EMOJI_MAX_PER_REPLY`。
+   **自动补表情也已删除**（`maybe_add_emoji` / `MOOD_EMOJI` / `EMOJI_REPLY_PROB` 都不在了）：
+   她写几个就是几个，代码只削上限。性格层面可以写「她打字随意，偶尔甩个表情」，
+   不要写「每句都带表情」，也不要指望代码会替她补。
 
-发现这三块明显坏了（一句被切成「前半句 + 两三个字」、链接被拆断、一整天 0 张图、表情跟情绪对不上），
+发现这三块明显坏了（一句被切成「前半句 + 两三个字」、链接被拆断、表情跟情绪对不上），
 **写进汇报留给 0:15，不要自己动手**。
 
 ### 最终目标
@@ -288,8 +292,8 @@ PY tools/nightly_memory.py prune --dupes --meta --apply      # 确认清单没�
 - 也不许碰 2026-11-30 划给 0:15 的三条链路：气泡（`split_human_bubbles` / `_reflow_lines` /
   `_mask_urls` / `_restore_urls` / `_bubble_gap` / `_send_bubbles` / `humanize.py` / `BUBBLE_*`）、
   配图（`_resolve_sticker` / `_sticker_quota_ok` / `_maybe_pick_sticker` / `pick_sticker` /
-  `_parse_mood` 的 `sticker_request` / `STICKER_*` / 操作卡「## 配图申请」段）、
-  自带表情（`finalize_bubbles` / `limit_emoji` / `maybe_add_emoji` / `_emoji_spans` / `MOOD_EMOJI` / `EMOJI_*`）；
+  `_parse_mood` 的 `sticker_request` / `STICKER_MAX_PER_HOUR` / 操作卡「## 配图申请」段）、
+  自带表情（`finalize_bubbles` / `limit_emoji` / `_emoji_spans` / `EMOJI_MAX_PER_REPLY`）；
 - 不改 `data/tuning.json` 里 `GROUPS["sense"]` 与 `GROUPS["core"]` 的键；
 - 禁止 `git stash` / `git reset --hard` / `git push --force` / `git checkout --`；
   `AUTO_GIT_UPDATE` 每 60 秒会 stash + pull，未提交改动会被吞掉，所以 finish 必须立刻 push；

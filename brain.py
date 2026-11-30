@@ -3,7 +3,6 @@ import hashlib
 import json
 import logging
 import mimetypes
-import random
 import re
 import time
 import urllib.request
@@ -529,21 +528,12 @@ def split_human_bubbles(text: str) -> list[str]:
 
 # ---------------------------------------------------------------- 微信自带表情
 # 「微信自带表情」在 PC 端就是 Unicode emoji：输入法里打出来的 😂😅👀 会原样显示成
-# 彩色表情，不用走图片通道，也不占表情包配额。以前她一条消息里一个表情都没有，
-# 全是纯文字，读起来像公告。这里不去改造句——她自己想写就写，代码只做两件事：
-#   ① 兜底：整轮一个表情都没有时，按 EMOJI_REPLY_PROB 在最后一条气泡末尾补一个；
-#   ② 限额：超过 EMOJI_MAX_PER_REPLY 个就削掉多的，防止一句里堆七八个。
-# 表情按情绪挑，挑的是微信里最常用的那几个，不用花哨的组合 emoji。
-MOOD_EMOJI: dict[str, list[str]] = {
-    "happy": ["😂", "😄", "🤣", "😆"],
-    "smug": ["😏", "😌", "🙂"],
-    "hungry": ["🤤", "😋", "🍚"],
-    "shocked": ["😳", "😱", "😵"],
-    "angry": ["😤", "🙄", "💢"],
-    "sleepy": ["😪", "💤", "🥱"],
-    "gaming": ["🎮", "😑", "🫠"],
-    "love": ["😍", "🥰", "❤"],
-}
+# 彩色表情，不用走图片通道，也不占表情包配额。
+#
+# 2026-11-30 用户要求：**去掉自动补表情**。代码不再替她往气泡里塞任何表情，
+# 只用 limit_emoji 做上限（她自己写的，超过 EMOJI_MAX_PER_REPLY 就削掉多的）。
+# 原来的「整轮没表情就按概率补一个」（maybe_add_emoji + MOOD_EMOJI 表）已整段删除，
+# 对应的 EMOJI_REPLY_PROB 也从 tuning 里撤掉了——不要加回来。
 
 # 只认「彩色表情」这几个区段，箭头（U+2190~）之类不算，免得把正文符号也削掉。
 _EMOJI_RE = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF]")
@@ -588,42 +578,19 @@ def limit_emoji(bubbles: list[str], cap: int) -> tuple[list[str], int]:
     return (cleaned or bubbles[:1]), removed
 
 
-def maybe_add_emoji(bubbles: list[str], mood: str, has_image: bool = False) -> tuple[list[str], str]:
-    """整轮一个表情都没有时，按概率在最后一条末尾补一个。返回 (新气泡, 补的那个)。"""
-    if not bubbles:
-        return bubbles, ""
-    if any(_emoji_spans(b) for b in bubbles):
-        return bubbles, ""
-    prob = tuning.get_float("EMOJI_REPLY_PROB", 0.35)
-    if has_image:
-        # 已经配了表情包图片，再挂个 emoji 就太花，砍一半概率
-        prob *= 0.5
-    if prob <= 0 or random.random() >= prob:
-        return bubbles, ""
-    pool = MOOD_EMOJI.get((mood or "happy").lower().strip(), MOOD_EMOJI["happy"])
-    emo = random.choice(pool)
-    out = list(bubbles)
-    out[-1] = out[-1].rstrip() + emo
-    return out, emo
-
-
 def finalize_bubbles(text: str, mood: str, has_image: bool = False) -> list[str]:
-    """切气泡 + 微信自带表情的兜底与限额。所有「真要发出去」的文本都走这里。"""
+    """切气泡 + 微信自带表情的限额。所有「真要发出去」的文本都走这里。
+
+    2026-11-30 起只做限额，不再自动补表情（用户要求去掉）。mood / has_image
+    两个参数留着是为了不改调用方签名，目前不参与这里的逻辑。
+    """
     bubbles = split_human_bubbles(text)
     if not bubbles:
         return bubbles
     cap = tuning.get_int("EMOJI_MAX_PER_REPLY", 2)
     bubbles, removed = limit_emoji(bubbles, cap)
-    added = ""
-    if cap > 0:
-        bubbles, added = maybe_add_emoji(bubbles, mood, has_image=has_image)
-    if removed or added:
-        parts = []
-        if added:
-            parts.append(f"补了 {added}")
-        if removed:
-            parts.append(f"削掉 {removed} 个")
-        logger.info("😀 表情：%s（上限 %d）", "，".join(parts), cap)
+    if removed:
+        logger.info("😀 表情：削掉 %d 个（上限 %d）", removed, cap)
     return bubbles
 
 

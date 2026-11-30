@@ -402,36 +402,30 @@ class DaFeiYuBotCore:
     ) -> Path | None:
         """这一轮到底发不发图、发哪张、发之前过审核。
 
-        以前是 `random.random() < STICKER_REPLY_PROB` 随手贴一张，跟回复内容没关系，
-        还常贴出别人家角色——群里看到的「这谁发的图」就是这么来的。
-        现在只有她自己写了 `[图:关键词]` 才发。
+        曾经是按概率随手贴一张，跟回复内容没关系，还常贴出别人家角色——群里看到的
+        「这谁发的图」就是这么来的。现在只有她自己写了 `[图:关键词]` 才发。
 
         审核分两档：本地定制图（她自己的形象 + 压字成品）是自己家的白名单资产，
         默认不再过视觉审核（STICKER_LOCAL_AUDIT_ON 可恢复）；网络抓图和偷来的群友图
         照旧严格审核，不合格直接丢，宁可不发。
 
-        2026-11-30：她几乎从不写 `[图:xxx]`，一天零张图，群里看着很干。加一条
-        「自动补图」——没写标签时按 STICKER_REPLY_PROB 抽一次，抽中就从她自己的
-        本地定制图里补一张（local_only，绝不去网上抓别人家角色）。默认 0 = 保持原样，
-        夜间任务可以小步往上调。超过 45 字的长回复不补：那种是正经答题，贴图反而怪。
+        2026-11-30（晚）用户要求：**去掉自动补图**。没写 `[图:关键词]` 就是纯文字发出去，
+        不再按概率替她补一张。原来的 auto 分支（STICKER_REPLY_PROB 抽签 + 45 字闸 +
+        local_only 本地定制图）已整段删除，对应的 tuning 键也撤了——不要加回来。
         """
         keyword = (keyword or "").strip()
-        auto = not keyword
-        prob = 0.0
-        if auto:
-            prob = tuning.get_float("STICKER_REPLY_PROB", settings.STICKER_REPLY_PROB)
-            if prob <= 0 or len((context or "").strip()) > 45 or random.random() >= prob:
-                return None
+        if not keyword:
+            return None
         if not self._sticker_quota_ok():
             logger.info(
                 "🎭 想要图[%s]，但这一小时已经发够了 %d 张，跳过",
-                keyword or "自动补图",
+                keyword,
                 tuning.get_int("STICKER_MAX_PER_HOUR", settings.STICKER_MAX_PER_HOUR),
             )
             return None
-        path = self._maybe_pick_sticker(mood, caption=caption, keyword=keyword, local_only=auto)
+        path = self._maybe_pick_sticker(mood, caption=caption, keyword=keyword, local_only=False)
         if not path or not path.is_file():
-            logger.info("🎭 想要图[%s]，没挑到合适的", keyword or "自动补图")
+            logger.info("🎭 想要图[%s]，没挑到合适的", keyword)
             return None
         trusted = is_local_custom(path)
         need_audit = settings.STICKER_AUDIT_ON and (not trusted or settings.STICKER_LOCAL_AUDIT_ON)
@@ -448,9 +442,9 @@ class DaFeiYuBotCore:
                 return None
         self._sticker_sent_ts.append(time.time())
         logger.info(
-            "🎭 发图 [%s] %s%s",
+            "🎭 发图 [%s] 关键词=%s%s",
             path.name,
-            f"自动补图（概率 {prob:.2f}）" if auto else f"关键词={keyword}",
+            keyword,
             "（本地定制，免审）" if trusted and not need_audit else "",
         )
         return path

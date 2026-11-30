@@ -73,9 +73,9 @@ class Settings:
     IMAGE_REPLY_MAX_PER_HOUR: int = int(os.getenv("IMAGE_REPLY_MAX_PER_HOUR", "2"))
     # 同一个人在这个时间窗内连发第 2 张图起不再接（刷图时只接第一张）
     IMAGE_REPLY_BURST_SEC: int = int(os.getenv("IMAGE_REPLY_BURST_SEC", "90"))
-    # 发不发图由她自己定：只有回复里写了 `[图:关键词]` 才发，代码不再按概率硬贴。
-    # 留这个键是为了兼容老 .env，值已经不用了。
-    STICKER_REPLY_PROB: float = float(os.getenv("STICKER_REPLY_PROB", "0"))
+    # 发不发图由她自己定：只有回复里写了 `[图:关键词]` 才发。
+    # 2026-11-30 晚用户要求去掉「自动补图」，原来的 STICKER_REPLY_PROB 已彻底删除
+    # （.env 里还留着也无用，代码不再读）。
     # 发图前是否过视觉审核。关掉就等于"挑到什么发什么"，不建议。
     STICKER_AUDIT_ON: bool = _parse_bool(os.getenv("STICKER_AUDIT_ON"), True)
     # 本地定制图（stickers/<情绪>/ 与压字成品）默认不再过审核：图是她自己的形象，
