@@ -2,6 +2,7 @@
 
 > 本文件是定时任务「大肥鱼夜间感官与工具复盘（0:15）」的完整作业书。任务启动后第一件事就是
 > 完整读取本文件，然后严格照做。改规则改这里；不要在这里写与本任务无关的内容。
+> 最后核对：2026-11-30（与代码 `0269611` 对齐；冷场分享只剩今日生活线、气泡不再按字数切）。
 
 你是「大肥鱼」微信群机器人两个夜间复盘任务之一，负责【感官与工具助手】。
 项目目录：`C:\dafeiyu-wechat-bot-package\dafeiyu-wechat-bot`
@@ -46,21 +47,31 @@ L1 硬触发（`TRIGGER_KEYWORDS` / `GROUP_AT_ONLY`）、L2 上下文追认、L2
 - 群内图片：`wxauto_adapter` 解密 → 智谱高精识图 → DeepSeek 原生视觉回退 → `vision_summary` 回写历史。
 - 群内链接：`link_reader.py` → `judge_tool_need` 的 link/work 分流 → CodeBuddy 沙箱静默读懂 → L3 注文。
 
-### 冷场找话题（2026-11-27 新增，用户明确交给你优化）
+### 冷场分享（2026-11-27 起，2026-11-30 核对：只剩今日生活线）
 
-群里长时间没人说话时，`bot_core._maybe_start_topic_share` 起后台线程 → `topic_bubble.compose` 出关键词、
-联网搜索、过滤旧闻/敏感内容、核对原文证据 → `brain.compose_topic_share` 写成 1~2 句群聊话 →
-适配器 `poll_topic_share` 发到群里。不设每日次数上限，只靠「安静多久」和「两次间隔」控频。
+群里长时间没人说话时，`bot_core._maybe_start_topic_share` 判定要不要起一轮，够条件就开后台上线程
+`_topic_share_worker` → `daily_life.compose(brain, group_id, 近期群聊, own_lines=她今天说过的话)`，
+挑一条今天没讲过的小事写成 1~2 句群聊话 → 适配器 `poll_topic_share` 在主循环里发出去。
+不设每日次数上限，只靠「安静多久」和「两次间隔」控频。
 
-分享可以按概率带上原帖链接（`web_search` 的 `with_url` 模式摘出每条结果的真实链接，
-再由 `topic_bubble.choose_link` 抽签、用模型回抄的 evidence 定位到具体来源才附加），链接说明见下方热调项。
+**重要：网上找话题那条路已经删干净了。** 现在没有 `topic_bubble.py`，也没有「搜关键词 → 过滤旧闻 →
+核对原文证据 → 按概率带原帖链接」这套（`TOPIC_SHARE_LINK_PROB` / `TOPIC_SHARE_MAX_CHARS` 已不存在）。
+`_topic_share_worker` 的 docstring 写得很清楚：「只跑今日生活线，绝不再回退去网上搜奇怪零食」。
+所以复盘时不要再去找「带链接」「对不上原文」这类日志，也不要新增搜索源——用户要的是她自己的日子。
 
-涉及：`topic_bubble.py`、`web_search.py`（with_url 模式）、`brain.suggest_share_topics` /
-`compose_topic_share`、`roles/judges/topic_share.md`（热加载偏好）、`state/topic_shares.json`（已分享台账，只读参考）。
+`daily_life.wants_turn()`（按 `LIFE_SHARE_PROB` 抽签、`life_miss` 欠账那套）**目前没有任何调用点**，
+属于历史遗留死代码：调 `LIFE_SHARE_PROB` 不会改变行为。看到日志里「🗓️ 这轮先上网找话题」也只是
+`wants_turn` 里的旧文案，不要据此判断她真去上网了。要确认一轮冷场有没有分享，直接看
+「🗓️ 群里安静了 N 分钟，准备讲一条今日生活」和「🗓️ 生活线备好了」。
+
+涉及：`bot_core._maybe_start_topic_share` / `_topic_share_worker` / `poll_topic_share` /
+`_topic_share_has_audience`、`daily_life.compose` / `has_candidate` / `_pending` / `_pick` /
+`_when_label` / `_dedupe_detail`、`brain.compose_life_share` / `build_daily_life_prompt`、
+`roles/judges/life.md`（热加载偏好）、`state/daily_life.json` 与 `.md`（只读）。
 
 ### 今日生活（2026-11-27 新增，用户要求「让她像正常人一样有生活的概念」）
 
-以前冷场只会上网找话题，久了像个资讯号——永远在讲别人的事。现在多了一条自己的日子：
+以前冷场只会上网找话题，久了像个资讯号——永远在讲别人的事。那条路后来整个删了，现在冷场时她只讲自己的日子：
 `daily_life.py` 按 SLOTS 作息骨架（8:20 起床 / 9:40 刷手机 / 11:00 出门 / 12:40 吃饭 / 15:00 在家 /
 17:40 傍晚 / 20:20 晚上 / 22:40 睡前）在「每天第一次真要分享时」懒生成今天的 8 件具体小事
 （一天只花一次调用；整天没冒泡机会就一次都不花），落盘 `state/daily_life.json`（含 interest 分数、shared_at），
@@ -73,8 +84,9 @@ CLI 没装/没登录/超时（`LIFE_WRITER_TIMEOUT=120` 秒）/输出解不出�
 
 只有「已到点、还没讲过、不超过 10 小时」的条目能发出去——不能下午讲晚上的事，也不能半夜翻出早饭的事说。
 `brain.compose_life_share` 负责把那条写成一句话（这一步仍走 DeepSeek：它要在 30 秒内出结果，不值得等 CLI）；
-`bot_core._topic_share_worker` 先按 `LIFE_SHARE_PROB` 抽签决定这轮走生活线还是上网，生活线写不出来自动退回上网。
-连续抽到上网会累计「欠账」（`life_miss`，每次 +0.25 概率，封顶 0.9），免得运气不好一整天都在讲别人的事。
+`bot_core._topic_share_worker` 直接调 `daily_life.compose` 挑一条能讲的、写成一句话；写不出来（没有候选、
+今天都讲过了、模型空返回）这一轮就不发，**不会再退回上网找话题**。
+`LIFE_SHARE_PROB` 那套「抽签决定生活线还是上网」的 `wants_turn()` 已经没人调用（死代码），别拿它算比例。
 
 另外 `brain.reply` 每轮会注入一小块「你今天」（`daily_life.context_line`，最多 4 条已发生的事），
 让「你在干嘛」的回答和她半小时前在群里说过的话对得上——这块的开关 `LIFE_INJECT_ON` 归 0:45 的
@@ -256,13 +268,12 @@ UI 不稳、翻页不可控，明确不做，别去试。
      和她总发言条数，算带图比例；看 `stickers/` 下各情绪底图数量（只读，别动文件）；
    - 自带表情：搜「😀 表情：」看补了多少、削了多少；在 DB 里数 assistant 消息的 emoji 个数，
      算「带表情的回复占比」「一条最多几个」；再数同一时段群友消息的表情使用率做对照；
-   - 冷场找话题：搜「🌐 群里安静」「🌐 冷场话题备好了」「🌐 冷场分享」「丢掉过期条目」「对不上原文」
-     「内容命中敏感词」「近期分享过」「搜不到可用结果」「超过 4 分钟没结果」「冷场分享带原帖链接」
-     「按概率不带链接」「抽中带链接，但证据定位不到具体来源」；对照 `state/topic_shares.json`（只读）
-     看当天到底发了哪几条、带没带 link、主题是不是连着重复、link 的域名是不是同一类站点；
+   - 冷场分享：搜「🗓️ 群里安静了」「🗓️ 生活线备好了」「🗓️ 今日生活生成好了」「🗓️ 今日生活：」
+     「生活线后台任务异常」；这些就是现在唯一的冷场链路（网上找话题已删，别去搜「对不上原文」
+     「带原帖链接」这类旧日志，也别因为「不带链接」判异常）；
    - 今日生活：搜「🗓️ 今日生活生成好了」「🗓️ 今日生活由 CodeBuddy 生成」「🗓️ CodeBuddy 没编出生活线」
      「🤖 CodeBuddy 一次性问答」（看耗时、有没有超时/没登录）「🗓️ 今日生活分享」
-     「🗓️ 这轮先上网找话题」「🗓️ 今日生活：」；读 `state/daily_life.md` 与 `state/daily_life.json`（都只读），
+     「🗓️ 今日生活：」；读 `state/daily_life.md` 与 `state/daily_life.json`（都只读），
      看今天的 8 件事像不像一个人过的日子、发出去的是哪几条、有没有前后打架；
      也可以跑 `PY daily_life.py`（只读快照，别加 `--regen`，那会重新生成并花一次调用）；
    - 兴趣区现状：读 `roles/大肥鱼.人格.md` 的「## 我的兴趣区」（只读），或跑
@@ -278,15 +289,17 @@ UI 不稳、翻页不可控，明确不做，别去试。
       后续上下文只剩「[发了一张图片]」；纯图只有 `IMAGE_REPLY_PROB`（默认 0.35）概率当场接话；
    ③ 链接有没有静默读懂并落成 L3 注文、注文有没有被误当成群里的新消息；
    ④ 主动冒泡/发起话题自不自然（HeartFlow energy 阈值已可热调，原为硬编码 65）；
-   ⑤ 冷场找话题：触发得太勤还是太保守（安静 60 分钟 / 间隔 900 秒为当前值）、分享的内容像不像她
-      （口吻、长度、有没有「资讯腔」）、有没有旧闻/编造/重复、发出去之后群里接不接；
-      被「对不上原文」「丢掉过期条目」拦下的比例高不高；带链接的比例是不是接近 `TOPIC_SHARE_LINK_PROB`——
-      若日志里「抽中带链接，但证据定位不到具体来源」明显偏多，说明模型回抄的 evidence 与搜索结果对不齐，
-      要查是提示词要求不清、还是搜索结果被 `filter_fresh` 裁掉了对应条目；
+   ⑤ 冷场分享（今日生活线）：触发得太勤还是太保守（`TOPIC_SHARE_SILENCE_MIN` 安静多少分钟才分享，
+      tuning.json 当前 60；`TOPIC_SHARE_COOLDOWN_MIN` 两次之间的间隔，config 默认 150 分钟）；分享的内容像不像她
+      （口吻、长度、有没有「资讯腔/日记腔」）、是不是编造、有没有和当天讲过的事重复
+      （日志「🗓️ 今日生活：N 条今天群里已经讲过」「今天的事都已经露过了」）；发出去之后群里接不接。
+      注意：网上找话题那条链路已删除，**不要再查「带原帖链接」「对不上原文」「丢回过期条目」这类日志**，
+      也不要因为它「不带链接」判为异常；
    ⑥ 今日生活：今天讲的是不是「有具体东西」的事（外卖、怪味零食、队友、路上看见的），
       有没有写成鸡汤/段子合集；一天之内有没有前后矛盾（早上说出过门、下午又说今天没出门）；
-      是不是天天捡猫、天天倒霉；生活分享和网上话题的分配是否接近 `LIFE_SHARE_PROB`，
-      有没有出现「一整天都在讲别人的事」（看 `life_miss` 和 `last_kind`）；
+      是不是天天捡猫、天天倒霉；一天分享了几次、间隔多久，有没有一整天一次都没开口
+      （`state/daily_life.json` 里看 `slots[].shared_at` 和 `last_kind`；`life_miss` 是死代码留下的计数，
+      不再代表「上网欠账」）；
       生成走的是 CodeBuddy 还是退回 DeepSeek（日志「由 CodeBuddy 生成」vs「没编出生活线」），
       CLI 反复超时/没登录就先只汇报，别为它改代码；
       分享之后群里接不接——生活的事比资讯更容易被接，如果连着几次没人理，多半是事情太平淡或说得像流水账，
@@ -317,10 +330,10 @@ UI 不稳、翻页不可控，明确不做，别去试。
 
    - sense：`IMAGE_REPLY_PROB`、`PROACTIVE_ENERGY_MIN`、`TRIGGER_DEBOUNCE_SEC`、
      `TRIGGER_BURST_MAX_ITEMS`、`VISION_SUMMARY_CHARS`、
-     `TOPIC_SHARE_SILENCE_MIN`（安静多少分钟才找话题，30~360）、
-     `TOPIC_SHARE_COOLDOWN_MIN`（同群两次分享间隔，20~480）、
-     `LIFE_SHARE_PROB`（冷场分享走「今天生活」的概率，其余是上网找话题；0~1，当前 0.70，
-     单晚步长 0.2。用户的意思是「有概率讲网上，也有概率讲今天的生活」，不要调到 0 或 1）、
+     `TOPIC_SHARE_SILENCE_MIN`（群里安静多少分钟才分享今日生活，30~360，tuning.json 当前 60）、
+     `TOPIC_SHARE_COOLDOWN_MIN`（同群两次分享的间隔，20~480，config 默认 150 分钟）、
+     `LIFE_SHARE_PROB`（**死键**：唯一的读点在 `daily_life.wants_turn()`，而它已经没有调用方，
+     现在冷场只走生活线。调它不会改变行为，别在汇报里把它当成有效改动；真要控频就动上面两个 MIN）、
      `LIFE_MAX_CHARS`（生活分享正文上限，30~120，默认 60，单晚步长 15）、
      `BUBBLE_MAX_CHARS`（**当前 0 = 不按字数切气泡，断点归人格卡，原则上不要动**；只有 ≥150 才生效，
      单晚步长 50。用户 2026-11-30 明确取消字数硬切，把它写回 30/60 会被忽略并在日志里留一条
@@ -370,8 +383,10 @@ UI 不稳、翻页不可控，明确不做，别去试。
 4) 只有热调解决不了才动代码/架构（气泡、配图、自带表情三条链路除外，见上方授权）。典型方向：
 
    - 让 DeepSeek 视觉回退也把描述写进 `vision_summary`、给纯图消息静默看图并把结论注入 L3、
-     改 L2 判定器提示词、让链接/图片直链的识别更准、给冷场找话题换搜索源或收紧/放宽证据校验、
-     改 `choose_link` 的抽签或来源定位策略（例如把链接放在正文同一气泡）；
+     改 L2 判定器提示词、让链接/图片直链的识别更准；
+   - 冷场分享：只能改生活线本身（`daily_life` 的选材/去重/时间窗、`brain.compose_life_share` 的写法、
+     `roles/judges/life.md` 偏好）。**不许把网上搜话题那条路加回来**（用户明确要的是她自己的日子，
+     不是资讯号）；`wants_turn()` / `LIFE_SHARE_PROB` 这种死代码可以顺手删，但别拿它当功能开关；
    - 兴趣判定：改 `judge_topic_interest` 的评分锚点、改 `interest_zone` 的取法（比如条目太多时只取前 N 条、
      或按最近放行记录挑相关的几条）、改【任务：接话】提示词；**不许**把兴趣区从判定链路里摘掉、
      也不许改成读编译卡（编译卡里掺着操作卡与进化记录）；
@@ -406,9 +421,9 @@ UI 不稳、翻页不可控，明确不做，别去试。
    `finalize_bubbles`，断言「cap=1 时三个表情削成 1 个、❤️ 这种组合表情算 1 个、已有表情不再补、
    带链接文本链接仍完整」。别真的往群里发消息。
 
-   冷场找话题的验证：`PY -c` 直接调 `topic_bubble` 的纯函数（`filter_fresh` / `evidence_supported` /
-   `is_sensitive` / `is_repeat` / `is_shareable_url` / `split_sources` / `pick_source_url`），
-   或把 `topic_bubble.web_search` 换成假函数跑 compose，别真的联网搜十几次。
+   冷场分享（生活线）的验证：`PY -c` 调纯函数 `daily_life._pending` / `_pick` / `_when_label` /
+   `_dedupe_detail`（把 `daily_life.STATE_PATH` 指到临时文件，别碰真实 state），
+   或把 `brain.compose_life_share` 换成假函数跑 `daily_life.compose`，别真的调 CodeBuddy/DeepSeek。
 
    兴趣判定的验证：把 `brain.Brain._create` 换成立即返回固定字符串（如 `"9|队友把大乱斗当排位打"`）的假函数，
    再调 `judge_topic_interest` 看提示词里有没有兴趣区、返回值解析对不对；别真的反复调模型，也别拿真群测。
@@ -438,7 +453,7 @@ UI 不稳、翻页不可控，明确不做，别去试。
 ## 红线
 
 - 不碰 `.env`（含 API Key）、`watchdog.py`、`main.py`、`self_ops.py`、`data/*.db`（只能只读打开）、
-  `state/*`（运行时状态，含 `topic_shares.json`、`daily_life.json` / `.md`，只能只读）、
+  `state/*`（运行时状态，含 `daily_life.json` / `.md`，只能只读）、
   `stickers/`（只能只读，不许增删底图）、`wechatauto_logs/`、`.git/`；
 - 不修改另一个任务（0:45「记忆与人格」）的地盘：`roles/大肥鱼.人格.md`（含「我的兴趣区」）、
   `roles/大肥鱼.操作.md` 除「## 配图申请」以外的段落、`roles/build_card.py`、
@@ -465,9 +480,9 @@ UI 不稳、翻页不可控，明确不做，别去试。
   把 `TOPIC_INTEREST_MIN_SCORE` 调到 0.5 以下或把 `l2_5.md` 写成「什么都给高分」；
   也不许反过来写成「不在兴趣区一律 0 分」（那等于只有六条能聊，用户要的是有爱好的活人）；
   诊断出兴趣区写歪了只汇报，不要自己动人格卡；
-- 冷场找话题的红线：不许为了「有东西发」放宽证据校验或去掉敏感词拦截；不许为了让分享「带链接」
-  放宽来源核对（链接必须指向正文真正引用的那条结果，定位不到就不带，不许拿第一条结果凑）；
-  不许让它发政治时事、灾害事故、明星绯闻、医疗诊断、投资理财/股票加密货币、地域或性别对立的内容；
+- 冷场分享的红线：不许把网上搜话题那条链路加回来（`topic_bubble` / 原帖链接 / 证据核对已经删除，
+  用户要的是她自己的日子而不是资讯）；不许为了「有东西发」放宽 `is_sensitive` / `is_vague` / `is_repeat`
+  或改动时间窗；不许让她发政治时事、灾害事故、明星绯闻、医疗诊断、投资理财/股票加密货币、地域或性别对立的内容；
   用户明确要求「先不设每日次数上限」，不要擅自加日上限；
 - 今日生活的红线：生活线是虚构的日常，不许借它引入真实新闻、明星、政要、灾害、医疗建议、股票
   或他人隐私；不许为了「有事可讲」放宽 `is_sensitive` / `is_vague` / `is_repeat` 这三道闸；
