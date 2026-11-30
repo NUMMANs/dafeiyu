@@ -101,6 +101,13 @@ BOUNDS: dict[str, tuple[float, float]] = {
     # 每小时最多发几张，防她连着刷图。调高 = 允许更密，调低 = 更克制。
     "STICKER_MAX_PER_HOUR": (1, 12),
 
+    # ---- 微信自带表情（Unicode emoji，2026-11-30 新增）----
+    # 整轮一个表情都没有时，按这个概率在最后一条气泡末尾补一个（按情绪挑）。
+    # 0 = 完全不补（只有她自己写的才算）；调高 = 更像随手带表情聊天的人。
+    "EMOJI_REPLY_PROB": (0.0, 0.8),
+    # 一轮最多留几个表情，多的削掉。0 = 一个都不许有（含她自己写的）。
+    "EMOJI_MAX_PER_REPLY": (0, 4),
+
     # ---- 注入方式（夜间「记忆与人格」任务负责）----
     # L3 注文：后台工具读懂链接/图片后留下的话，每轮最多几条、每条多少字、总开关。
     "L3_NOTE_MAX_ITEMS": (1, 8),
@@ -130,6 +137,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
         "BUBBLE_GAP_BASE_SEC", "BUBBLE_GAP_PER_CHAR_SEC",
         "BUBBLE_GAP_MIN_SEC", "BUBBLE_GAP_MAX_SEC",
         "STICKER_REPLY_PROB", "STICKER_MAX_PER_HOUR",
+        "EMOJI_REPLY_PROB", "EMOJI_MAX_PER_REPLY",
     ),
     "mind": (
         "RECALL_SCORE_THRESHOLD", "MIN_LITERAL_HITS", "RECALL_TOP_N", "RECALL_MAX_CHARS",
@@ -170,6 +178,8 @@ STEP_LIMITS: dict[str, float] = {
     "BUBBLE_GAP_MAX_SEC": 0.5,
     "STICKER_REPLY_PROB": 0.05,
     "STICKER_MAX_PER_HOUR": 1,
+    "EMOJI_REPLY_PROB": 0.1,
+    "EMOJI_MAX_PER_REPLY": 1,
     "L3_NOTE_MAX_ITEMS": 1,
     "L3_NOTE_MAX_CHARS": 60,
     "L3_INJECT_ON": 1,

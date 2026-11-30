@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 import mimetypes
+import random
 import re
 import time
 import urllib.request
@@ -497,6 +498,106 @@ def split_human_bubbles(text: str) -> list[str]:
         logger.info("💬 气泡 %d 条: %s", len(cleaned), " ¦ ".join(cleaned))
     logger.debug("💬 原文: %r", text)
     return cleaned
+
+
+# ---------------------------------------------------------------- 微信自带表情
+# 「微信自带表情」在 PC 端就是 Unicode emoji：输入法里打出来的 😂😅👀 会原样显示成
+# 彩色表情，不用走图片通道，也不占表情包配额。以前她一条消息里一个表情都没有，
+# 全是纯文字，读起来像公告。这里不去改造句——她自己想写就写，代码只做两件事：
+#   ① 兜底：整轮一个表情都没有时，按 EMOJI_REPLY_PROB 在最后一条气泡末尾补一个；
+#   ② 限额：超过 EMOJI_MAX_PER_REPLY 个就削掉多的，防止一句里堆七八个。
+# 表情按情绪挑，挑的是微信里最常用的那几个，不用花哨的组合 emoji。
+MOOD_EMOJI: dict[str, list[str]] = {
+    "happy": ["😂", "😄", "🤣", "😆"],
+    "smug": ["😏", "😌", "🙂"],
+    "hungry": ["🤤", "😋", "🍚"],
+    "shocked": ["😳", "😱", "😵"],
+    "angry": ["😤", "🙄", "💢"],
+    "sleepy": ["😪", "💤", "🥱"],
+    "gaming": ["🎮", "😑", "🫠"],
+    "love": ["😍", "🥰", "❤"],
+}
+
+# 只认「彩色表情」这几个区段，箭头（U+2190~）之类不算，免得把正文符号也削掉。
+_EMOJI_RE = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF]")
+
+
+def _emoji_spans(text: str) -> list[tuple[int, int]]:
+    """找出这段文本里的表情位置，(起, 止)。变体选择符和 ZWJ 跟着前一个表情一起吃掉。"""
+    spans: list[tuple[int, int]] = []
+    for m in _EMOJI_RE.finditer(text or ""):
+        end = m.end()
+        while end < len(text) and text[end] in "\ufe0f\u200d":
+            end += 1
+        spans.append((m.start(), end))
+    return spans
+
+
+def limit_emoji(bubbles: list[str], cap: int) -> tuple[list[str], int]:
+    """整轮最多留 cap 个表情，多的从后往前削。返回 (新气泡, 削掉几个)。"""
+    if cap < 0 or not bubbles:
+        return bubbles, 0
+    remain, out, removed = cap, [], 0
+    for body in bubbles:
+        spans = _emoji_spans(body)
+        if not spans:
+            out.append(body)
+            continue
+        if remain >= len(spans):
+            out.append(body)
+            remain -= len(spans)
+            continue
+        buf, last = [], 0
+        for idx, (start, end) in enumerate(spans):
+            if idx < remain:
+                continue
+            buf.append(body[last:start])
+            last = end
+            removed += 1
+        buf.append(body[last:])
+        out.append("".join(buf).strip())
+        remain = 0
+    cleaned = [x for x in out if x]
+    return (cleaned or bubbles[:1]), removed
+
+
+def maybe_add_emoji(bubbles: list[str], mood: str, has_image: bool = False) -> tuple[list[str], str]:
+    """整轮一个表情都没有时，按概率在最后一条末尾补一个。返回 (新气泡, 补的那个)。"""
+    if not bubbles:
+        return bubbles, ""
+    if any(_emoji_spans(b) for b in bubbles):
+        return bubbles, ""
+    prob = tuning.get_float("EMOJI_REPLY_PROB", 0.35)
+    if has_image:
+        # 已经配了表情包图片，再挂个 emoji 就太花，砍一半概率
+        prob *= 0.5
+    if prob <= 0 or random.random() >= prob:
+        return bubbles, ""
+    pool = MOOD_EMOJI.get((mood or "happy").lower().strip(), MOOD_EMOJI["happy"])
+    emo = random.choice(pool)
+    out = list(bubbles)
+    out[-1] = out[-1].rstrip() + emo
+    return out, emo
+
+
+def finalize_bubbles(text: str, mood: str, has_image: bool = False) -> list[str]:
+    """切气泡 + 微信自带表情的兜底与限额。所有「真要发出去」的文本都走这里。"""
+    bubbles = split_human_bubbles(text)
+    if not bubbles:
+        return bubbles
+    cap = tuning.get_int("EMOJI_MAX_PER_REPLY", 2)
+    bubbles, removed = limit_emoji(bubbles, cap)
+    added = ""
+    if cap > 0:
+        bubbles, added = maybe_add_emoji(bubbles, mood, has_image=has_image)
+    if removed or added:
+        parts = []
+        if added:
+            parts.append(f"补了 {added}")
+        if removed:
+            parts.append(f"削掉 {removed} 个")
+        logger.info("😀 表情：%s（上限 %d）", "，".join(parts), cap)
+    return bubbles
 
 
 def _encode_image_data_url(image_path: Path) -> str:
@@ -1730,7 +1831,11 @@ class DaFeiYuBrain:
             cleaned, mood, sticker_caption, sticker_request = self._parse_mood(
                 raw_content, "shocked" if used_vision else status.mood_tag
             )
-            bubbles = split_human_bubbles(cleaned or f"网卡了一下 刚才说啥来着{tail_word}")
+            bubbles = finalize_bubbles(
+                cleaned or f"网卡了一下 刚才说啥来着{tail_word}",
+                mood,
+                has_image=bool(sticker_request),
+            )
             # 智谱视觉挂了、退回 DeepSeek 原生看图时没走 describe 那一步，vision_summary 是空的，
             # 图片摘要就永远写不回历史，下次追问她等于失忆。用她这轮的回复兜底当摘要。
             if not vision_summary and used_vision and image_path is not None:
@@ -1797,7 +1902,7 @@ class DaFeiYuBrain:
             cleaned, mood, sticker_caption, sticker_request = self._parse_mood(raw, "happy")
             if not cleaned:
                 return None
-            bubbles = split_human_bubbles(cleaned)
+            bubbles = finalize_bubbles(cleaned, mood, has_image=bool(sticker_request))
             return BrainReply(
                 text="\n".join(bubbles),
                 bubbles=bubbles,
@@ -2221,7 +2326,7 @@ class DaFeiYuBrain:
                 raw, "hungry" if kind == "hungry" else "happy"
             )
             # 兜底也不能是空问句（原来是「都在干嘛呢」）：宁可说一件死板的实事
-            b = split_human_bubbles(cleaned or "盯着鱼缸发了会儿呆")
+            b = finalize_bubbles(cleaned or "盯着鱼缸发了会儿呆", mood, has_image=bool(sticker_request))
             return BrainReply(
                 text="\n".join(b),
                 bubbles=b,
