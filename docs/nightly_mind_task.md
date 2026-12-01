@@ -67,10 +67,11 @@ PY tools/nightly_memory.py prune --dupes --meta --apply      # 确认清单没�
 - 每群每天最多 3 条（`write_diary(max_per_day=3)`），重复写会明确告诉你已经写过，**不要重试**；
 - 一条 60~160 字：第一人称，口吻照 `data/compiled_card_dafeiyu.md` 的人设，挑当天**一件具体小事**，
   不要罗列一天；心情 2~4 个字；
-- 主体必须是群里真实发生的事。`state/daily_life_prev.md`（**昨天**那份生活线，2026-12-01 起
-  每天生成今天的时候会把昨天那份留在这里）只能当引子（比如群里聊外卖、
-  而她那天正好外卖洒了），**不能整篇写成「我上午刷手机、中午吃饭」的流水账**。
-  别读错文件：`daily_life.md` 是今天，`daily_life_prev.md` 才是你写的那个逻辑日。
+- 主体必须是群里真实发生的事。生活线只能当引子（比如群里聊外卖、而她那天正好外卖洒了），
+  **不能整篇写成「我上午刷手机、中午吃饭」的流水账**。
+  生活清单有两个文件，**认顶部日期、别认文件名**：`state/daily_life.md` 是「最新生成的那一天」，
+  `state/daily_life_prev.md` 是它前面一天。你在第 4 步之前写日记时，逻辑日那份通常还在
+  `daily_life.md` 里；第 4 步生成完就会翻到 `prev.md`。两个都看一眼，标题里日期等于逻辑日的才用。
 
 ### 人格卡与编译链路
 
@@ -130,11 +131,14 @@ PY tools/nightly_memory.py prune --dupes --meta --apply      # 确认清单没�
 
 两条清单，都在 `state/`：
 
-- `state/daily_life.json` — 今天 8 件事（`slots[].at / title / detail / interest / shared_at`）、
-  `recent`（前几天的标题，防重复用）、`shared_texts`、`last_kind`。
-- `state/daily_life.md` — 给人看的纯清单，顶部写着日期（`# 大肥鱼今天的生活（2026-12-01）`）。
-- `state/daily_life_prev.md` — **前一天**那份清单的备份（新的一天一生成，上面那份就被覆盖了，
-  而你写的是昨天的日记，所以用这份）。
+- `state/daily_life.json` — 里面那一天 8 件事（`slots[].at / title / detail / interest / shared_at`）、
+  `recent`（前几天的标题，防重复用）、`shared_texts`、`last_kind`。**`date` 字段就是它的日期**。
+- `state/daily_life.md` — 给人看的纯清单，顶部写着日期（`# 大肥鱼今天的生活（2026-12-01）`），
+  跟着 json 走，是「最新生成的那天」。
+- `state/daily_life_prev.md` — 上一个版本（生成新一天时自动留的备份）。
+
+**认日期不认文件名**：0:45 时如果还没跑第 4 步，逻辑日那份在 `daily_life.md`；
+跑完生成后它会翻到 `daily_life_prev.md`。两个都看，标题/json 的 `date` 对得上逻辑日才用。
 
 **生成只有一条路**：`PY daily_life.py --plan`（今天）、`--plan --for tomorrow`（明天）、
 `--force`（已有也重编）。写手走 `LIFE_WRITER=codebuddy`，CLI 不可用/超时（`LIFE_WRITER_TIMEOUT=120`）

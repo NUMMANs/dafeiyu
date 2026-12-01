@@ -80,8 +80,8 @@ L1 硬触发（`TRIGGER_KEYWORDS` / `GROUP_AT_ONLY`）、L2 上下文追认、L2
 - 运行时**只读**：`brain.reply` 每轮取 `daily_life.context_line`（最多 2~3 条已发生的事）注入「你今天」，
   被问「在干嘛」时再用 `question_hint` 指一下现在这一段；`LIFE_GENERATE_INLINE` 默认 0，
   聊天路径上不再现编（现编要十几秒，还跟前面几小时的群聊对不上）；
-- 文件：`state/daily_life.json`（8 条 + recent + shared_at）、`state/daily_life.md`（今天，纯清单）、
-  `state/daily_life_prev.md`（昨天，给 0:45 写日记）。三个**都只读**；
+- 文件：`state/daily_life.json`（8 条 + recent + shared_at）、`state/daily_life.md`（最新生成的那天，纯清单）、
+  `state/daily_life_prev.md`（它前面一天）。三个**都只读**，看日期别猜文件名；
 - 开关 `LIFE_INJECT_ON` 归 0:45 的 mind 组，你不要动。
 
 你能做的只有一件事：发现她答「在干嘛」时前后对不上、或把一整天念成流水账，
@@ -283,8 +283,10 @@ UI 不稳、翻页不可控，明确不做，别去试。
    - 冷场分享：**2026-12-01 起已停用，不用查**（`ENABLE_TOPIC_SHARE=false`，一次都不会触发；
      详见上文「冷场分享：2026-12-01 起已停用」）。日志里不会再出现「🗓️ 群里安静了」「🗓️ 生活线备好了」
      「🗓️ 冷场冷却已按上次分享时间续上」，别把这些当成「坏了」；
-   - 今日生活：只看「她答得像不像」——读 `state/daily_life.md`（今天）与 `state/daily_life_prev.md`
-     （昨天，都只读），再对照 DB 里她回答「在干嘛」那几句，看有没有前后打架、有没有把 8 件事念成流水账。
+   - 今日生活：只看「她答得像不像」——读 `state/daily_life.md` 与 `state/daily_life_prev.md`（都只读），
+     **认顶部日期、别认文件名**：0:15 时 0:45 还没生成新的一天，`daily_life.md` 里就是你复盘的那天；
+     顶部日期对不上就换另一个文件。再对照 DB 里她回答「在干嘛」那几句，看有没有前后打架、
+     有没有把 8 件事念成流水账。
      **生成（`--plan`）归 0:45**，日志去它那边看；你这边跑 `PY daily_life.py` 只是只读快照，
      别加 `--plan` / `--regen` / `--force`（那会重新生成、花一次模型调用，还跟 0:45 抢同一天的名额）；
    - 兴趣区现状：读 `roles/大肥鱼.人格.md` 的「## 我的兴趣区」（只读），或跑
