@@ -2812,6 +2812,28 @@ class DaFeiYuBotCore:
         cooldown_sec = tuning.get_int(
             "TOPIC_SHARE_COOLDOWN_MIN", settings.TOPIC_SHARE_COOLDOWN_MIN
         ) * 60
+        # 冷却计时只在内存里，self_ops 每次自动更新代码都重启一次进程 → 计时归零，
+        # 冷却形同虚设（2026-11-30 当天重启 8 次，10:11 讲完 111 分钟后又讲了一条，
+        # 群里当场问「怎么还在分享每日生活」）。第一次判定时用生活线的 shared_at 补个种子，
+        # 只读 state/daily_life.json，不改它。
+        if group_id not in self._last_topic_attempt_ts:
+            try:
+                seeded = max(
+                    (
+                        float(slot.get("shared_at") or 0)
+                        for slot in (daily_life._load().get("slots") or [])
+                    ),
+                    default=0.0,
+                )
+            except Exception:
+                seeded = 0.0
+            if seeded > 0:
+                self._last_topic_attempt_ts[group_id] = seeded
+                logger.info(
+                    "[%s] 🗓️ 冷场冷却已按上次分享时间续上（%.0f 分钟前）",
+                    group_id,
+                    (now - seeded) / 60,
+                )
         if (now - last_act) < silence_sec:
             return
         if (now - self._last_topic_attempt_ts.get(group_id, 0.0)) < cooldown_sec:

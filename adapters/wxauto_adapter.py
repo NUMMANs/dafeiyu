@@ -27,6 +27,11 @@ logger = logging.getLogger("dafeiyu.wxauto")
 
 WXID_PREFIX_RE = re.compile(r"^[a-zA-Z0-9_-]+:\s*\n?")
 
+# 一轮气泡的总耗时预算：超过这个秒数还没发完，剩下的就不再逐条排停顿、直接并成一条，
+# 免得一次 UI 卡顿把 1 秒一次的巡检拖住（夜间作业书的硬线是 12 秒）。
+# 只做兜底，正常轮次（1~3 条、总量 <10 秒）完全碰不到它。
+_BUBBLE_ROUND_BUDGET_SEC = 8.0
+
 
 class WxAutoAdapter:
     """
@@ -173,11 +178,32 @@ class WxAutoAdapter:
         started = time.time()
         gaps: list[float] = []
         lengths: list[int] = []
+        merged = 0
         for idx, bubble in enumerate(texts):
             text = (bubble or "").strip()
             if not text:
                 continue
             if idx and sent_any:
+                rest = [t.strip() for t in texts[idx:] if (t or "").strip()]
+                # 每发一条都是一次 UI 往返：平时 1~2 秒，群里正热聊/窗口被抢焦点时能到十几秒。
+                # 所以「条数」才是耗时的真凶——2026-11-30 12:18 那轮 5 条花了 90.4 秒，
+                # 把 1 秒一次的巡检拖住了整整一分半，消息和定时任务全跟着晚。
+                # 用本轮已发几条的平均耗时预判：再发一条就要超预算，就把剩下的并成一条发完（保留换行）。
+                spent = time.time() - started
+                avg_send = spent / max(1, len(lengths))
+                if len(rest) > 1 and (spent + avg_send) > _BUBBLE_ROUND_BUDGET_SEC:
+                    merged = len(rest)
+                    joined = "\n".join(rest)
+                    logger.info(
+                        "[%s] 🫧 已用 %.1fs（每条约 %.1fs），剩下 %d 条并成一条发（防拖住巡检）",
+                        who,
+                        spent,
+                        avg_send,
+                        merged,
+                    )
+                    if self._safe_send(wx, joined, who, action):
+                        lengths.append(len(joined))
+                    break
                 gap = self._bubble_gap(prev)
                 if time.time() - started > 12:
                     gap = min(gap, tuning.get_float("BUBBLE_GAP_MIN_SEC", settings.BUBBLE_GAP_MIN_SEC))
@@ -191,13 +217,14 @@ class WxAutoAdapter:
         # 这里留一行就够它判断是像手打还是一口气倒豆子。
         if sent_any and lengths:
             logger.info(
-                "[%s] 🫧 气泡节奏：%d 条 × %s 字，条间 %s 秒，总 %.1fs（开口前 %.1fs）",
+                "[%s] 🫧 气泡节奏：%d 条 × %s 字，条间 %s 秒，总 %.1fs（开口前 %.1fs%s）",
                 who,
                 len(lengths),
                 "/".join(str(n) for n in lengths),
                 "/".join(f"{g:.1f}" for g in gaps) or "0",
                 time.time() - started,
                 lead_delay,
+                f"，末尾 {merged} 条为超时合并" if merged else "",
             )
         return sent_any
 
