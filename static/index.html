@@ -422,7 +422,7 @@
       return (s || "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;" }[c]));
     }
 
-    function appendMessage({ role, sender, content, imageUrl, stickerUrl }) {
+    function appendMessage({ role, sender, content, imageUrl, stickerUrl, audioUrl }) {
       const box = document.getElementById("chatMessages");
       const wrap = document.createElement("div");
       wrap.className = "msg " + (role === "assistant" ? "assistant" : "user");
@@ -443,6 +443,15 @@
       }
 
       wrap.innerHTML = `${avatarHtml}<div class="msg-body">${bodyHtml}</div>`;
+      if (audioUrl) {
+        const audio = document.createElement("audio");
+        audio.controls = true;
+        audio.preload = "none";
+        audio.src = audioUrl;
+        audio.style.maxWidth = "100%";
+        audio.setAttribute("aria-label", "大肥鱼语音");
+        wrap.querySelector(".msg-body").appendChild(audio);
+      }
       box.appendChild(wrap);
       box.scrollTop = box.scrollHeight;
     }
@@ -527,7 +536,8 @@
             role: "assistant",
             sender: document.getElementById("botName").textContent || "大肥鱼",
             content: data.reply_text,
-            stickerUrl: data.sticker_url
+            stickerUrl: data.sticker_url,
+            audioUrl: data.audio_url
           });
         }
         updateDashboard(data.pet, data.leaderboard, null);

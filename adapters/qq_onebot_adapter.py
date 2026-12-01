@@ -10,7 +10,7 @@ from typing import Any
 
 from fastapi import WebSocket, WebSocketDisconnect
 
-from bot_core import bot_core
+from bot_core import BotResponse, bot_core
 from config import UPLOADS_DIR, settings
 
 logger = logging.getLogger("dafeiyu.qq")
@@ -18,6 +18,7 @@ logger = logging.getLogger("dafeiyu.qq")
 CQ_IMAGE_RE = re.compile(r"\[CQ:image,[^\]]*url=([^,\]]+)[^\]]*\]")
 CQ_AT_RE = re.compile(r"\[CQ:at,qq=(\d+)[^\]]*\]")
 CQ_ANY_RE = re.compile(r"\[CQ:[^\]]+\]")
+VOICE_EXTENSIONS = {".mp3", ".wav", ".amr"}
 
 
 def _download_image_sync(url: str) -> Path | None:
@@ -108,6 +109,42 @@ def _build_reply_segments(
     return segs
 
 
+async def _send_segments(
+    websocket: WebSocket, msg_type: str, target_id: int, segments: list[dict[str, Any]]
+) -> None:
+    id_key = "group_id" if msg_type == "group" else "user_id"
+    await websocket.send_text(json.dumps({
+        "action": f"send_{msg_type}_msg",
+        "params": {id_key: target_id, "message": segments},
+        "echo": f"dafeiyu_{uuid.uuid4().hex[:8]}",
+    }, ensure_ascii=False))
+
+
+async def _send_voice_reply(
+    websocket: WebSocket, response: BotResponse, msg_type: str, target_id: int
+) -> None:
+    try:
+        if response.voice_pending is not None:
+            await asyncio.wait({asyncio.wrap_future(response.voice_pending)})
+            response.resolve_voice()
+        path = response.file_path
+        if path is not None and path.suffix.lower() in VOICE_EXTENSIONS:
+            try:
+                uri = await asyncio.to_thread(_file_to_base64_uri, path)
+            except OSError:
+                response.file_path = None
+            else:
+                await _send_segments(websocket, msg_type, target_id, [
+                    {"type": "record", "data": {"file": uri}},
+                ])
+                return
+        if response.voice_only:
+            for bubble in response.get_bubbles():
+                await _send_segments(websocket, msg_type, target_id, _build_reply_segments(bubble, None))
+    except Exception as exc:
+        logger.warning("QQ 语音投递异常: %s", type(exc).__name__)
+
+
 async def handle_onebot_ws(websocket: WebSocket) -> None:
     """
     OneBot 11 反向 WebSocket 入口（供 NapCat / LLOneBot 连接）。
@@ -124,6 +161,7 @@ async def handle_onebot_ws(websocket: WebSocket) -> None:
 
     await websocket.accept()
     logger.info("🐧 NapCat / OneBot 11 QQ 通道已连接！")
+    voice_tasks: set[asyncio.Task] = set()
 
     try:
         while True:
@@ -181,41 +219,35 @@ async def handle_onebot_ws(websocket: WebSocket) -> None:
                 text,
                 image_path,
                 force_trigger,
+                defer_voice=True,
             )
 
             if not resp.should_reply:
                 continue
 
             bubbles = resp.get_bubbles()
+            target_id = int(event["group_id"] if msg_type == "group" else user_id)
             for idx, bubble in enumerate(bubbles):
                 is_last = idx == len(bubbles) - 1
                 sticker = resp.sticker_path if is_last else None
                 at_uid = user_id if (msg_type == "group" and idx == 0 and at_me) else None
                 segments = _build_reply_segments(bubble, sticker, at_user_id=at_uid)
-                if msg_type == "group":
-                    action = {
-                        "action": "send_group_msg",
-                        "params": {
-                            "group_id": int(event["group_id"]),
-                            "message": segments,
-                        },
-                        "echo": f"dafeiyu_{uuid.uuid4().hex[:8]}",
-                    }
-                else:
-                    action = {
-                        "action": "send_private_msg",
-                        "params": {
-                            "user_id": int(user_id),
-                            "message": segments,
-                        },
-                        "echo": f"dafeiyu_{uuid.uuid4().hex[:8]}",
-                    }
-                await websocket.send_text(json.dumps(action, ensure_ascii=False))
+                await _send_segments(websocket, msg_type, target_id, segments)
                 if not is_last:
                     await asyncio.sleep(0.15)
+            if resp.voice_pending is not None or (
+                resp.file_path is not None and resp.file_path.suffix.lower() in VOICE_EXTENSIONS
+            ):
+                task = asyncio.create_task(_send_voice_reply(websocket, resp, msg_type, target_id))
+                voice_tasks.add(task)
+                task.add_done_callback(voice_tasks.discard)
             logger.info("[%s] 已分段回复 %s (%d条): %s", room_id, sender_name, len(bubbles), resp.text[:60])
 
     except WebSocketDisconnect:
         logger.info("🐧 NapCat / OneBot 11 QQ 通道已断开")
     except Exception as exc:
         logger.warning("QQ OneBot WebSocket 异常: %s", exc)
+    finally:
+        for task in voice_tasks:
+            task.cancel()
+        await asyncio.gather(*voice_tasks, return_exceptions=True)

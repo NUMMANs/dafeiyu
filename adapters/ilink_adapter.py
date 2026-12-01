@@ -44,6 +44,7 @@ class ILinkAdapter:
                 text=str(text or ""),
                 image_path=image_path,
                 force_trigger=True,
+                allow_voice=False,
             )
             if resp.should_reply:
                 if resp.text:

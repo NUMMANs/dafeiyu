@@ -236,10 +236,13 @@ PY tools/nightly_memory.py prune --dupes --meta --apply      # 确认清单没�
    凌晨 `MEMORY_NIGHTLY_FALLBACK` 也默认关，00:02 只做巩固+备份）。这两层内容完全由你负责，
    写漏了就真空一天，别再指望有人补。
 
-   日记 60~160 字（见上），组装后写盘：
+   日记 60~160 字（见上）。可在同一份 payload 中追加 `profiles`，每项提供发言人的原始昵称
+   `sender`、60 字以内的 `profile` 和当天该人亲口说的原文 `evidence`（以「我」开头）。
+   只整理明确的长期兴趣、技能或偏好，跳过转述和隐私。省略此字段时，脚本仍会从当天聊天中提取
+   明确的第一人称习惯，保留已积累的画像。组装后写盘：
 
    ```bash
-   # payload.json: {"facts":[{"text":"...","tags":["身份","习惯"]}],"diary":{"mood":"...","content":"..."}}
+   # payload.json: {"facts":[{"text":"...","tags":["身份","习惯"]}],"diary":{"mood":"...","content":"..."},"profiles":[{"sender":"枕猫","profile":"常玩打野","evidence":"我平时玩打野"}]}
    PY tools/nightly_memory.py write --group <群> --day $DAY --file payload.json
    ```
 

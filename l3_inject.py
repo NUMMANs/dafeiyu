@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,16 @@ from config import DATA_DIR
 DATA_FILE = DATA_DIR / "l3_inject.json"
 MAX_ENTRIES = 40
 NOTE_MAX_CHARS = 200
+FILE_EXCERPT_CHARS = 3000
+_FILE_REFERENCES = re.compile(
+    r"(?<![a-z0-9])(?:pdf|word|excel|xlsx|docx|pptx|csv)(?![a-z0-9])"
+    r"|文档|文件|附件|表格|幻灯片|刚才那份|刚发那份",
+    re.I,
+)
+_RECENT_FILE_QUERY = re.compile(
+    r"刚才|刚刚|刚发|上面|前面|这[个份张篇]|那[个份张篇]|发的|群里|"
+    r"总结|概括|解读|分析|阅读|提取|梳理|写了什么|讲了什么|说了什么|是什么内容|有什么内容|帮.*看看"
+)
 
 
 def _read() -> dict[str, Any]:
@@ -46,7 +57,7 @@ def _exclusive():
     """跨进程互斥：链接任务和派活任务可能同时收尾，别互相覆盖注文。
 
     用临时锁文件而不是 msvcrt/fcntl，Windows / Linux 都能跑；拿不到锁时最多等
-    5 秒就放行（宁可少写一条，也不能让后台任务卡死），陈旧锁超过 30 秒自动清掉。
+    5 秒就跳过本次写入，陈旧锁超过 30 秒自动清掉。
     """
     lock = Path(str(DATA_FILE) + ".lock")
     fd = None
@@ -66,7 +77,7 @@ def _exclusive():
                 break
             time.sleep(0.03)
     try:
-        yield
+        yield fd is not None
     finally:
         if fd is not None:
             os.close(fd)
@@ -106,7 +117,9 @@ def record_notes(
     if not cleaned:
         return 0
 
-    with _exclusive():
+    with _exclusive() as acquired:
+        if not acquired:
+            return 0
         now = time.time()
         entries = [
             e for e in _read().get("entries", [])
@@ -133,7 +146,7 @@ def load_notes(group_id: str, limit: int = 5) -> list[str]:
     now = time.time()
     out: list[str] = []
     for entry in _read().get("entries", []):
-        if not isinstance(entry, dict):
+        if not isinstance(entry, dict) or entry.get("kind") == "file":
             continue
         if (entry.get("group_id") or "") != (group_id or ""):
             continue
@@ -143,6 +156,57 @@ def load_notes(group_id: str, limit: int = 5) -> list[str]:
         if text:
             out.append(text)
     return out[-limit:]
+
+
+def record_file_excerpt(group_id: str, filename: str, excerpt: str) -> None:
+    """Keep recently read attachments within their source group for six hours."""
+    filename = clean_note(filename)
+    excerpt = excerpt.strip()[:FILE_EXCERPT_CHARS]
+    if not group_id or not filename or not excerpt:
+        return
+    with _exclusive() as acquired:
+        if not acquired:
+            return
+        now = time.time()
+        entries = [
+            e for e in _read().get("entries", [])
+            if isinstance(e, dict) and float(e.get("expire_ts") or 0) > now
+        ]
+        entries.append({
+            "kind": "file", "group_id": group_id, "filename": filename, "text": excerpt,
+            "created_ts": now, "expire_ts": now + 6 * 3600,
+        })
+        _write({"entries": entries[-MAX_ENTRIES:]})
+
+
+def load_file_excerpt(group_id: str, query: str) -> str:
+    """Find a named attachment or the most recent one matching an explicit file reference."""
+    now = time.time()
+    query = query.casefold()
+    entries = [
+        e for e in _read().get("entries", [])
+        if isinstance(e, dict) and e.get("kind") == "file" and e.get("group_id") == group_id
+        and float(e.get("expire_ts") or 0) > now
+    ]
+    for entry in reversed(entries):
+        filename = str(entry.get("filename") or "")
+        stem = Path(filename).stem.casefold()
+        if filename and (filename.casefold() in query or (len(stem) >= 3 and stem in query)):
+            return f"{filename}\n{entry['text']}"
+    references = _FILE_REFERENCES.findall(query)
+    if not references or not _RECENT_FILE_QUERY.search(query):
+        return ""
+    suffixes = {
+        "pdf": {".pdf"}, "word": {".docx"}, "docx": {".docx"},
+        "excel": {".xlsx"}, "xlsx": {".xlsx"}, "表格": {".xlsx", ".csv"}, "csv": {".csv"},
+        "pptx": {".pptx"}, "幻灯片": {".pptx"},
+    }
+    expected = set().union(*(suffixes.get(reference, set()) for reference in references))
+    for entry in reversed(entries):
+        filename = str(entry.get("filename") or "")
+        if not expected or Path(filename).suffix.casefold() in expected:
+            return f"{filename}\n{entry['text']}"
+    return ""
 
 
 def read_from_sandbox(sandbox: Path, max_notes: int = 5) -> list[str]:

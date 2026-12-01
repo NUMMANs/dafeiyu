@@ -24,7 +24,8 @@ payload.json 形如：
       "facts": [
         {"text": "枕猫常问晚上有没有人一起玩游戏", "tags": ["习惯"], "level": "normal"}
       ],
-      "diary": {"mood": "有点心疼", "content": "60~160 字的日记正文"}
+      "diary": {"mood": "有点心疼", "content": "60~160 字的日记正文"},
+      "profiles": [{"sender": "枕猫", "profile": "常玩打野", "evidence": "我平时玩打野"}]
     }
 facts / diary 都可以只给一个；level 只允许 normal / important（self 写入不允许 core）。
 """
@@ -39,8 +40,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from config import settings  # noqa: E402
 from memory import memory_store  # noqa: E402
 from pet_engine import pet_engine  # noqa: E402
+from user_profiles import update_user_profiles  # noqa: E402
 
 
 def _day_bounds(day: str) -> tuple[float, float]:
@@ -72,6 +75,7 @@ def cmd_digest(args: argparse.Namespace) -> int:
 
 def cmd_write(args: argparse.Namespace) -> int:
     payload = json.loads(Path(args.file).read_text(encoding="utf-8"))
+    start, end = _day_bounds(args.day)
     facts = payload.get("facts") or []
     diary = payload.get("diary") or {}
     written_facts = 0
@@ -105,7 +109,18 @@ def cmd_write(args: argparse.Namespace) -> int:
             day=args.day,
         )
         print(("✅ " if wrote_diary else "⏭ ") + "L2 日记" + ("已写入" if wrote_diary else "未写入（重复或超上限）"))
-    print(f"汇总：L1 写入 {written_facts} 条 / L2 日记 {'1 条' if wrote_diary else '0 条'}")
+    profile_count = 0
+    if settings.ENABLE_USER_PROFILES:
+        candidates = payload.get("profiles")
+        rows = pet_engine.get_history_between(args.group, start, end)
+        profile_count = update_user_profiles(
+            args.group, args.day, rows, candidates if isinstance(candidates, list) else None
+        )
+    vector_count = memory_store.refresh_vectors()
+    print(
+        f"汇总：L1 写入 {written_facts} 条 / L2 日记 {'1 条' if wrote_diary else '0 条'}"
+        f" / 更新画像 {profile_count} 张 / 补齐向量 {vector_count} 条"
+    )
     return 0
 
 

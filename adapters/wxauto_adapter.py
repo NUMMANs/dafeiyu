@@ -1,17 +1,24 @@
 import logging
+import os
 import random
 import re
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
 from brain import split_human_bubbles
 from bot_core import bot_core
 from config import BASE_DIR, UPLOADS_DIR, settings
+from file_reader import MAX_FILE_BYTES, SUPPORTED_SUFFIXES
 import gitmeta
 import humanize
+import l3_inject
 import tuning
 from dsh_bridge import (
     build_job_report_file,
@@ -52,6 +59,10 @@ class WxAutoAdapter:
         self.last_error: str | None = None
         self._start_ts: float = time.time()
         self._media_downloader = None
+        self._file_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="wx-group-file")
+        self._file_slots = threading.BoundedSemaphore(6)
+        self._voice_lock = threading.Lock()
+        self._pending_voice = []
         self._prestart_img_count: dict[str, int] = {}
         # 已经告警过的群名，避免每个巡检周期刷同一条日志
         self._warned_groups: set[str] = set()
@@ -353,6 +364,90 @@ class WxAutoAdapter:
                 return p
         return None
 
+    @staticmethod
+    def _group_file_info(msg, msg_type: str, content: str) -> tuple[str, int]:
+        name = str(getattr(msg, "filename", "") or "")
+        size = 0
+        if len(content) < 64000 and ("<appmsg" in content and "<appattach" in content):
+            try:
+                root = ET.fromstring(WXID_PREFIX_RE.sub("", content, count=1))
+                app = root if root.tag == "appmsg" else root.find("appmsg")
+                if app is not None and app.findtext("type", "").strip() == "6":
+                    name = app.findtext("title", "") or name
+                    size = int(app.findtext("appattach/totallen", "0") or 0)
+            except (ValueError, ET.ParseError):
+                pass
+        if not name and msg_type == "file":
+            match = re.match(r"^(?:\[文件\]\s*|文件\r?\n\s*)([^\r\n]+)", content)
+            if match:
+                name = match.group(1)
+        # Filename is metadata only. Never open a path supplied in message text.
+        return Path(name.strip()).name, size
+
+    def _schedule_group_file(self, group_name: str, filename: str, size: int, msg, chat, wx) -> None:
+        if Path(filename).suffix.lower() not in SUPPORTED_SUFFIXES or size > MAX_FILE_BYTES:
+            return
+        if not self._file_slots.acquire(blocking=False):
+            return
+
+        def extract() -> None:
+            try:
+                with tempfile.TemporaryDirectory(prefix="dafeiyu-wx-file-") as save_dir:
+                    local_id = getattr(msg, "local_id", None)
+                    downloader = self._get_media_downloader(chat, wx) if local_id is not None else None
+                    loader = getattr(downloader, "download_file", None)
+                    result = None
+                    if callable(loader):
+                        fields = {"shard": msg.shard} if getattr(msg, "shard", None) else {}
+                        for attempt in range(3):
+                            if attempt:
+                                time.sleep(1.5)
+                            result = loader(user=getattr(chat, "_wxid", None) or group_name,
+                                            local_id=int(local_id), save_dir=save_dir, **fields)
+                            if result:
+                                break
+                    if not result and callable(getattr(msg, "download", None)):
+                        result = msg.download(dir_path=save_dir)
+                        result = getattr(result, "data", result)
+                    if not isinstance(result, (str, Path)):
+                        return
+                    path = Path(result).resolve()
+                    if not path.is_relative_to(Path(save_dir).resolve()) or path.suffix.lower() != Path(filename).suffix.lower():
+                        return
+                    if not path.is_file() or not 0 < path.stat().st_size <= MAX_FILE_BYTES:
+                        return
+                    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+                    converted = subprocess.run(
+                        [sys.executable, str(BASE_DIR / "file_reader.py"), str(path)],
+                        capture_output=True, encoding="utf-8", errors="replace", timeout=20,
+                        creationflags=flags, check=False,
+                    )
+                    if converted.returncode == 0 and converted.stdout.strip():
+                        l3_inject.record_file_excerpt(group_name, filename, converted.stdout)
+            except Exception as exc:
+                logger.debug("[%s] 群附件读取失败：%s", group_name, type(exc).__name__)
+
+        try:
+            future = self._file_pool.submit(extract)
+        except RuntimeError:
+            self._file_slots.release()
+        else:
+            future.add_done_callback(lambda _: self._file_slots.release())
+
+    def _deliver_ready_voices(self, wx) -> None:
+        with self._voice_lock:
+            ready = []
+            pending = []
+            for item in self._pending_voice:
+                (ready if item[1].voice_pending.done() else pending).append(item)
+            self._pending_voice = pending
+        for group_name, resp in ready:
+            resp.resolve_voice()
+            if resp.file_path and resp.file_path.is_file():
+                self._safe_send_file(wx, str(resp.file_path.resolve()), group_name, "发送语音")
+            elif resp.voice_only and self._is_allowed_group(group_name):
+                self._send_bubbles(wx, resp.get_bubbles(), group_name, "语音回退")
+
     def _dispatch_message(self, group_name: str, msg, chat, wx=None) -> None:
         # 白名单硬校验：不在配置里的会话一律不处理（不回复、不记历史、不冒泡）
         if not self._is_allowed_group(group_name):
@@ -413,6 +508,12 @@ class WxAutoAdapter:
         is_group_chat = "@chatroom" in str(getattr(chat, "_wxid", ""))
         force_trigger = not is_group_chat  # 1v1 私聊每条必回，群聊遵守 GROUP_AT_ONLY
 
+        if settings.ENABLE_GROUP_FILE_READER and is_group_chat:
+            filename, file_size = self._group_file_info(msg, msg_type, content)
+            if Path(filename).suffix.lower() in SUPPORTED_SUFFIXES and file_size <= MAX_FILE_BYTES:
+                self._schedule_group_file(group_name, filename, file_size, msg, chat, wx)
+                return
+
         t0 = time.time()
         if msg_type == "image" or "image" in cls_name:
             img_path = self._extract_image_path(group_name, msg, chat, wx=wx)
@@ -425,6 +526,7 @@ class WxAutoAdapter:
                 text="",
                 image_path=img_path,
                 force_trigger=force_trigger,
+                defer_voice=True,
             )
         else:
             quoted_sender = ""
@@ -442,6 +544,7 @@ class WxAutoAdapter:
                 text=content,
                 force_trigger=force_trigger,
                 quoted_sender=quoted_sender,
+                defer_voice=True,
             )
 
         if not resp.should_reply:
@@ -451,7 +554,14 @@ class WxAutoAdapter:
         logger.info("[%s] 大肥鱼准备分段回复 %s (%d条): %s", group_name, sender, len(bubbles), resp.text[:80])
         # 被点名时是秒回路径（没有去抖那 4 秒），开口前补上「看到消息 + 打字」的时间
         lead = humanize.typing_delay(resp.text, elapsed=time.time() - t0)
-        self._send_bubbles(wx, bubbles, group_name, "回复", lead_delay=lead)
+        if bubbles:
+            self._send_bubbles(wx, bubbles, group_name, "回复", lead_delay=lead)
+
+        if resp.voice_pending is not None:
+            with self._voice_lock:
+                self._pending_voice.append((group_name, resp))
+        elif resp.file_path and resp.file_path.is_file():
+            self._safe_send_file(wx, str(resp.file_path.resolve()), group_name)
 
         if resp.sticker_path and resp.sticker_path.is_file() and resp.sticker_path.stat().st_size > 0:
             time.sleep(0.3)
@@ -557,6 +667,7 @@ class WxAutoAdapter:
             while not self._stop_event.is_set():
                 time.sleep(1.0)
                 now_loop = time.time()
+                self._deliver_ready_voices(wx)
 
                 # 0. 去抖队列：群里停顿够久就把挂起的 L2/L2.5 判定执行掉并发言（每秒一次）
                 try:
@@ -892,6 +1003,7 @@ class WxAutoAdapter:
 
         while not self._stop_event.is_set():
             try:
+                self._deliver_ready_voices(wx)
                 # 去抖队列：停顿够久就把挂起的 L2/L2.5 判定执行掉并发言
                 now_poll = time.time()
                 for target_group, d_resp in bot_core.pop_due_triggers(now_poll):
@@ -919,3 +1031,4 @@ class WxAutoAdapter:
 
     def stop(self) -> None:
         self._stop_event.set()
+        self._file_pool.shutdown(wait=False, cancel_futures=True)

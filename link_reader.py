@@ -10,9 +10,15 @@
 
 from __future__ import annotations
 
+import html
+import http.client
+import ipaddress
+import json
 import re
+import socket
 import time
-from urllib.parse import urlsplit
+from functools import lru_cache
+from urllib.parse import parse_qsl, quote, urljoin, urlsplit
 
 # 微信里链接常带的包裹字符、尾随中文标点，都要切干净再交给工具
 _URL_RE = re.compile(r"https?://[^\s<>'\"（）【】「」《》]+", re.I)
@@ -35,6 +41,7 @@ _SKIP_HOST_PARTS = (
     "res.wx.qq.com",    # 微信静态资源
     "mmbiz.qpic.cn",
 )
+_FAKE_IP_SUBNET = ipaddress.ip_network("198.18.0.0/15")
 
 
 def _clean(raw: str) -> str:
@@ -98,6 +105,169 @@ def describe(url: str) -> str:
         return f"{p.netloc or url}{p.path or ''}"[:80]
     except ValueError:
         return url[:80]
+
+
+@lru_cache(maxsize=24)
+def _resolve_fake_ip_host(host: str) -> tuple[str, ...]:
+    """Resolve public DNS when a transparent proxy only provides benchmark addresses."""
+    if not re.fullmatch(r"[a-z0-9.-]+\.[a-z][a-z0-9-]*\.?", host, re.I):
+        return ()
+    conn = http.client.HTTPSConnection("1.1.1.1", timeout=4.0)
+    try:
+        conn.request("GET", f"/dns-query?name={host}&type=A", headers={"Accept": "application/dns-json"})
+        response = conn.getresponse()
+        if response.status != 200:
+            raise ValueError("DNS over HTTPS unavailable")
+        data = json.loads(response.read(16384))
+        if data.get("Status") != 0 or data.get("TC"):
+            raise ValueError("no public DNS answer")
+        addresses = tuple(answer.get("data") for answer in data.get("Answer", [])
+                          if isinstance(answer, dict) and answer.get("type") == 1
+                          and isinstance(answer.get("data"), str))
+        if not addresses:
+            raise ValueError("no public A record")
+        return addresses
+    except http.client.HTTPException as exc:
+        raise OSError("DNS over HTTPS failed") from exc
+    finally:
+        conn.close()
+
+
+def _public_target(url: str):
+    """Validate the destination and resolve addresses to pin the HTTP connection."""
+    if len(url) > 2200 or any(c.isspace() or ord(c) < 32 or c == "\\" for c in url):
+        raise ValueError("invalid URL")
+    parsed = urlsplit(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username is not None:
+        raise ValueError("expected a public HTTP(S) URL without credentials")
+    port = 443 if parsed.scheme == "https" else 80
+    if parsed.port not in (None, port):
+        raise ValueError("unsupported port")
+    host = parsed.hostname.encode("idna").decode("ascii")
+    result = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    addresses = tuple(dict.fromkeys(row[4][0] for row in result))
+    if addresses and all(ipaddress.ip_address(addr) in _FAKE_IP_SUBNET for addr in addresses):
+        addresses = _resolve_fake_ip_host(host)
+    for addr in addresses:
+        ip = ipaddress.ip_address(addr)
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        if not ip.is_global or ip.is_multicast:
+            raise ValueError("non-public destination")
+    if not addresses:
+        raise ValueError("unresolved destination")
+    return parsed, host, port, addresses
+
+
+def is_public_url(url: str) -> bool:
+    try:
+        _public_target(url)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def can_share_reader_url(url: str) -> bool:
+    return is_public_url(url) and not any(
+        re.search(r"token|secret|signature|auth|session|password|credential|^key$", name, re.I)
+        for name, _ in parse_qsl(urlsplit(url).query)
+    )
+
+
+def _request_text(url: str, timeout: float, *, jina: bool = False) -> str:
+    deadline = time.monotonic() + timeout
+    for _ in range(4):
+        parsed, host, port, addresses = _public_target(url)
+        if jina and (host != "r.jina.ai" or parsed.scheme != "https"):
+            return ""
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return ""
+        cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+        conn = cls(host, port, timeout=remaining)
+
+        def connect(_address, _timeout, source_address=None):
+            for ip in addresses:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                try:
+                    return socket.create_connection((ip, port), left, source_address)
+                except OSError:
+                    continue
+            raise OSError("no reachable public address")
+
+        conn._create_connection = connect
+        path = quote(parsed.path or "/", safe="/%:@!$&'()*+,;=-._~")
+        if parsed.query:
+            path += "?" + quote(parsed.query, safe="/?%:@!$&'()*+,;=-._~")
+        headers = {"User-Agent": "Mozilla/5.0", "Accept-Language": "zh-CN,zh;q=0.9"}
+        if jina:
+            headers.update({"X-Return-Format": "markdown", "X-Timeout": "14"})
+        try:
+            conn.request("GET", path, headers=headers)
+            resp = conn.getresponse()
+            if resp.status in {301, 302, 303, 307, 308} and resp.getheader("Location"):
+                url = urljoin(url, resp.getheader("Location"))
+                continue
+            content_type = resp.getheader("Content-Type", "").lower()
+            if resp.status != 200 or not any(t in content_type for t in ("text/", "application/xhtml+xml")):
+                return ""
+            chunks = bytearray()
+            while len(chunks) < 400_000:
+                if time.monotonic() >= deadline:
+                    return ""
+                chunk = resp.read1(min(16384, 400_000 - len(chunks)))
+                if not chunk:
+                    break
+                chunks.extend(chunk)
+            encoding = re.search(r"charset\s*=\s*[\"']?([a-z0-9_-]+)", content_type)
+            return chunks.decode(encoding[1] if encoding else "utf-8", errors="replace")
+        finally:
+            conn.close()
+    return ""
+
+
+def _page_body(raw: str, markdown: bool = False) -> str:
+    if markdown:
+        _, separator, body = raw.partition("Markdown Content:")
+        plain = body if separator else raw
+        if re.search(r"(?:/account/unhuman\?|\bneed_login=true\b|\b(?:403|429) (?:Forbidden|Too Many Requests)\b)",
+                     plain[:500], re.I):
+            return ""
+        plain = re.sub(r"!\[[^\]]*\]\([^\n]*?\)", " ", plain)
+        plain = re.sub(r"\[([^\]\n]+)\]\([^\n]*?\)", r"\1", plain)
+    else:
+        match = re.search(r"<(article|main)\b[^>]*>(.*?)</\1>", raw, re.S | re.I)
+        scope = match.group(2) if match else raw
+        scope = re.sub(r"<(head|script|style|noscript|svg|nav|header|footer|aside)\b[^>]*>.*?</\1>",
+                       " ", scope, flags=re.S | re.I)
+        plain = html.unescape(re.sub(r"<[^>]+>", " ", scope))
+    plain = " ".join(plain.split())
+    if len(plain) < 150 or re.search(
+        r"enable javascript|javascript is required|verify you are human|captcha required|"
+        r"请开启\s*javascript|请在微信客户端打开|需要验证访问|访问受限|安全验证|登录后继续|页面加载中|just a moment\.\.\.",
+        plain[:400], re.I,
+    ):
+        return ""
+    return plain
+
+
+def fetch_page_text(url: str, *, enable_jina: bool, max_chars: int = 1800) -> str:
+    """Fetch a public article directly, falling back to Reader for empty/JS pages."""
+    try:
+        direct = _page_body(_request_text(url, timeout=8.0))
+    except ValueError:
+        return ""
+    except (OSError, http.client.HTTPException, LookupError):
+        direct = ""
+    if direct or not enable_jina or not can_share_reader_url(url):
+        return direct[:max_chars]
+    parsed = urlsplit(url)
+    try:
+        reader_url = "https://r.jina.ai/" + parsed._replace(fragment="").geturl()
+        return _page_body(_request_text(reader_url, timeout=15.0, jina=True), markdown=True)[:max_chars]
+    except (OSError, ValueError, http.client.HTTPException, LookupError):
+        return ""
 
 
 class LinkLimiter:

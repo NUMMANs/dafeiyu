@@ -18,7 +18,8 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from config import BASE_DIR, DATA_DIR
+from config import BASE_DIR, DATA_DIR, settings
+from memory_vectors import MemoryVectors
 import tuning
 
 logger = logging.getLogger("dafeiyu.memory")
@@ -186,6 +187,11 @@ class FourLayerMemory:
         self._lock = threading.Lock()
         self.graph_path = graph_path
         self.diary_path = diary_path
+        self._vectors = MemoryVectors(
+            graph_path.with_name("mind_vectors.json"),
+            settings.MEMORY_EMBED_BACKEND,
+            settings.ZHIPU_API_KEY,
+        )
         self._graph = self._load_graph()
         self._graph_mtime = self._current_mtime()
 
@@ -343,6 +349,24 @@ class FourLayerMemory:
         self._graph["nodes"] = kept
         self._graph["edges"] = [e for e in self._graph["edges"] if e[0] in kept_ids and e[1] in kept_ids]
 
+    def _vector_nodes(self, group_id: str | None) -> dict[str, str]:
+        with self._lock:
+            self._maybe_reload_locked()
+            return {
+                node["id"]: node["text"]
+                for node in reversed(self._graph["nodes"])
+                if (not group_id or node.get("group_id") in (None, "", group_id))
+                and not SENSITIVE_RE.search(node["text"])
+            }
+
+    def refresh_vectors(self) -> int:
+        if not self._vectors.enabled:
+            return 0
+        # Use a separate instance so nightly indexing never races a chat worker's caches.
+        return MemoryVectors(
+            self._vectors.path, self._vectors.backend, self._vectors.api_key
+        ).refresh(self._vector_nodes(None))
+
     def recall(
         self,
         query: str,
@@ -363,8 +387,14 @@ class FourLayerMemory:
           太泛的分类标签（身份/习惯/项目，超过三成节点都有）自动忽略。
         """
         q_tokens = _tokenize(query)
-        if not q_tokens:
+        if not q_tokens or top_n <= 0:
             return []
+
+        vector_nodes = {}
+        similarities = {}
+        if self._vectors.enabled and not SENSITIVE_RE.search(query):
+            vector_nodes = self._vector_nodes(group_id)
+            similarities = self._vectors.similarities(query, vector_nodes, scope=group_id)
 
         with self._lock:
             self._maybe_reload_locked()
@@ -428,12 +458,8 @@ class FourLayerMemory:
                 for nid in ids:
                     tag_scores[nid] = min(0.85, tag_scores.get(nid, 0.0) + 0.55)
 
-            if not literal_scores and not tag_scores:
+            if not literal_scores and not tag_scores and not similarities:
                 return []
-
-            relevance = dict(literal_scores)
-            for nid, sc in tag_scores.items():
-                relevance[nid] = max(relevance.get(nid, 0.0), sc)
 
             # 构建邻接表进行 2 跳图扩散
             adj: dict[str, list[tuple[str, float]]] = {}
@@ -461,12 +487,27 @@ class FourLayerMemory:
                     if cand > relevance.get(nb, 0.0):
                         relevance[nb] = cand
 
+            semantic_only = set()
+            if similarities:
+                for nid, similarity in similarities.items():
+                    if nid not in valid_nodes or valid_nodes[nid]["text"] != vector_nodes[nid]:
+                        continue
+                    literal_idf = max(relevance.get(nid, 0.0), tag_scores.get(nid, 0.0))
+                    if similarity >= 0.65 or literal_idf:
+                        relevance[nid] = 0.55 * similarity + 0.45 * literal_idf
+                        if not literal_idf:
+                            semantic_only.add(nid)
+
             scored: list[tuple[float, dict[str, Any]]] = []
             for nid, rel in relevance.items():
                 node = valid_nodes[nid]
                 eff_w = _effective_weight(node, now)
                 final_score = rel * (0.5 + min(eff_w, 12.0) / 24.0)
-                if final_score >= score_threshold:
+                # A cosine-only hit has at most 55% of the relevance scale.
+                floor = score_threshold
+                if nid in semantic_only:
+                    floor *= 0.75
+                if final_score >= floor:
                     scored.append((final_score, node))
 
             scored.sort(key=lambda x: x[0], reverse=True)
@@ -488,7 +529,7 @@ class FourLayerMemory:
             # 只留跟最相关那条分数差不多的：图扩散会把一串「沾点边」的旧事带上来，
             # 全塞进提示词等于给模型一堆无关素材，反而带偏回复。
             if len(top_items) > 1:
-                floor = max(score_threshold, top_items[0][0] * 0.55)
+                floor = top_items[0][0] * 0.55
                 top_items = [(sc, n) for sc, n in top_items if sc >= floor]
 
             if reinforce and top_items:
@@ -503,11 +544,12 @@ class FourLayerMemory:
                 self._save_graph_locked()
 
             logger.info(
-                "L1 召回 %d 条｜阈值 %.2f｜字面 %d 条｜标签 %d 条｜query=%s",
+                "L1 召回 %d 条｜阈值 %.2f｜字面 %d 条｜标签 %d 条｜向量评分 %d 条｜query=%s",
                 len(top_items),
                 score_threshold,
                 len(literal_scores),
                 len(tag_scores),
+                len(similarities),
                 " ".join((query or "").split())[:24],
             )
             return [

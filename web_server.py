@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 from pathlib import Path
 
@@ -87,7 +88,8 @@ async def api_chat(
         saved_path.write_bytes(data)
         uploaded_url = f"/uploads/{filename}"
 
-    resp = bot_core.handle_message(
+    resp = await asyncio.to_thread(
+        bot_core.handle_message,
         group_id=group_id,
         sender=sender.strip() or "群友",
         text=text,
@@ -95,10 +97,20 @@ async def api_chat(
         force_trigger=force_trigger,
     )
 
+    audio_url = None
+    if resp.file_path is not None and resp.file_path.suffix.lower() == ".mp3":
+        try:
+            relative_audio = resp.file_path.resolve().relative_to(UPLOADS_DIR.resolve())
+        except ValueError:
+            pass
+        else:
+            audio_url = f"/uploads/{relative_audio.as_posix()}"
+
     st = resp.status or pet_engine.get_status()
     return {
         "replied": resp.should_reply,
-        "reply_text": resp.text,
+        "reply_text": "" if resp.voice_only and audio_url else resp.text,
+        "audio_url": audio_url,
         "sticker_url": resp.sticker_url,
         "mood": resp.mood,
         "uploaded_image_url": uploaded_url,

@@ -55,6 +55,13 @@ def _parse_list(val: str | None, default: list[str]) -> list[str]:
     return items or default
 
 
+def _parse_int(val: str | None, default: int) -> int:
+    try:
+        return int(val) if val is not None else default
+    except ValueError:
+        return default
+
+
 class Settings:
     DEEPSEEK_API_KEY: str = os.getenv("DEEPSEEK_API_KEY", "").strip()
     DEEPSEEK_BASE_URL: str = (
@@ -64,6 +71,8 @@ class Settings:
     ).strip()
     DEEPSEEK_CHAT_MODEL: str = os.getenv("DEEPSEEK_CHAT_MODEL", "deepseek-flash").strip()
     DEEPSEEK_VISION_MODEL: str = os.getenv("DEEPSEEK_VISION_MODEL", "deepseek-flash").strip()
+    ENABLE_SMART_THINKING: bool = _parse_bool(os.getenv("ENABLE_SMART_THINKING"), True)
+    SMART_THINKING_MAX_TOKENS: int = max(1024, _parse_int(os.getenv("SMART_THINKING_MAX_TOKENS"), 2048))
 
     VISION_API_KEY: str = os.getenv("VISION_API_KEY", "").strip()
     VISION_BASE_URL: str = os.getenv("VISION_BASE_URL", "").strip()
@@ -105,6 +114,15 @@ class Settings:
     # 自主意识与联网搜索配置
     ENABLE_WEB_SEARCH: bool = _parse_bool(os.getenv("ENABLE_WEB_SEARCH"), True)
     ZHIPU_API_KEY: str = os.getenv("ZHIPU_API_KEY", "").strip()
+    MEMORY_EMBED_BACKEND: str = os.getenv("MEMORY_EMBED_BACKEND", "off").strip().lower()
+    ENABLE_USER_PROFILES: bool = _parse_bool(os.getenv("ENABLE_USER_PROFILES"), True)
+    ENABLE_GROUP_FILE_READER: bool = _parse_bool(os.getenv("ENABLE_GROUP_FILE_READER"), True)
+    ENABLE_JINA_READER: bool = _parse_bool(os.getenv("ENABLE_JINA_READER"), True)
+    ENABLE_TTS: bool = _parse_bool(os.getenv("ENABLE_TTS"), True)
+    TTS_BACKEND: str = os.getenv("TTS_BACKEND", "edge").strip().lower()
+    TTS_VOICE: str = os.getenv("TTS_VOICE", "zh-CN-XiaoyiNeural").strip()
+    TTS_RATE: str = os.getenv("TTS_RATE", "+5%").strip()
+    TTS_MAX_CHARS: int = min(300, max(1, _parse_int(os.getenv("TTS_MAX_CHARS"), 260)))
     BOCHA_API_KEY: str = os.getenv("BOCHA_API_KEY", "").strip()
     TAVILY_API_KEY: str = os.getenv("TAVILY_API_KEY", "").strip()
     SERPER_API_KEY: str = os.getenv("SERPER_API_KEY", "").strip()

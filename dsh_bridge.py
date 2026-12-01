@@ -292,13 +292,13 @@ def submit_dsh_job(
     kind=work 是原先的「派活」；kind=link 是群里甩了链接、后台静默读懂它，
     结果只走 L3 注文，不在群里播报。两种活共用沙箱/护栏/回退这套外壳。
     """
-    if not settings.ENABLE_DSH:
+    clean_kind = "link" if str(kind).strip().lower() == "link" else "work"
+    if not settings.ENABLE_DSH and clean_kind != "link":
         return False, "当前配置已禁用 DSH（ENABLE_DSH=false）"
 
     clean_task = (task or "").strip()
     if not clean_task:
         return False, "任务内容不能为空"
-    clean_kind = "link" if str(kind).strip().lower() == "link" else "work"
     clean_urls = [str(u).strip() for u in (urls or []) if str(u).strip()][:4]
 
     backend = (settings.TOOL_BACKEND or "dsh").strip().lower()
@@ -306,21 +306,24 @@ def submit_dsh_job(
     cbc_bin = ""
     fallback_reason = ""
     # 备用后端先探好，运行期回退时不用再找一次
-    dsh_backup = find_dsh_binary(dsh_bin_override) or ""
+    dsh_backup = (find_dsh_binary(dsh_bin_override) or "") if clean_kind == "work" else ""
 
-    if backend == "codebuddy":
+    if clean_kind == "link":
+        cbc_bin = (find_cbc_binary() or "") if backend == "codebuddy" and settings.ENABLE_DSH else ""
+        backend = "codebuddy" if cbc_bin else "link-reader"
+    elif backend == "codebuddy":
         cbc_bin = find_cbc_binary() or ""
         if not cbc_bin:
             fallback_reason = "CodeBuddy CLI 未找到"
             logger.warning("⚠️ %s，本单自动回退 DSH 执行", fallback_reason)
-    if backend != "codebuddy" or fallback_reason:
+    if clean_kind == "work" and (backend != "codebuddy" or fallback_reason):
         backend = "dsh"
         dsh_bin = dsh_backup
         if not dsh_bin:
             if fallback_reason:
                 return False, f"{fallback_reason}，且 DSH 也不可用，无法执行任务"
             return False, "未找到 DSH CLI，请确认已全局安装 @deepseek-ai/dsh 或检查 DSH_BIN 配置"
-    else:
+    elif clean_kind == "work":
         dsh_bin = dsh_backup
 
     req_sid = (session_id or "").strip()
@@ -349,7 +352,7 @@ def submit_dsh_job(
 
     # 写权限边界：默认在项目外面给这个任务开一个独立工作区（沙箱），工具只能在那里生成
     # 文件；项目目录连只读都算越界。DSH_WORKDIR 显式指定时仍然尊重——那是给人排查用的后门。
-    explicit_workdir = (workdir or settings.DSH_WORKDIR or "").strip()
+    explicit_workdir = (workdir or settings.DSH_WORKDIR or "").strip() if clean_kind == "work" else ""
     sandbox = ""
     if explicit_workdir:
         cand = Path(explicit_workdir).expanduser()

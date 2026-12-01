@@ -5,6 +5,7 @@ import random
 import re
 import threading
 import time
+from concurrent.futures import CancelledError, Future
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -40,6 +41,7 @@ import tuning
 from self_ops import git_pull_and_check, request_restart, self_edit_code
 from sticker_manager import is_local_custom, sticker_manager
 import practical_brief
+import voice_tts
 
 logger = logging.getLogger(__name__)
 
@@ -182,8 +184,12 @@ class BotResponse:
     file_path: Path | None = None
     mood: str = "happy"
     status: PetStatus | None = None
+    voice_pending: Future[tuple[Path | None, str]] | None = None
+    voice_only: bool = False
 
     def get_bubbles(self) -> list[str]:
+        if self.voice_only and (self.file_path is not None or self.voice_pending is not None):
+            return []
         if self.bubbles:
             return self.bubbles
         if not self.text:
@@ -191,6 +197,21 @@ class BotResponse:
         # 没显式给气泡的（定时任务、任务播报、模板话术）也走一遍拆分：
         # 以前这里直接 return [self.text]，一段两百字的话就这么整条发出去了。
         return split_human_bubbles(self.text)
+
+    def add_voice(self, *, deferred: bool = False) -> None:
+        if deferred:
+            self.voice_pending = voice_tts.submit_speech(self.text)
+        else:
+            self.file_path, _ = voice_tts.synthesize_speech(self.text)
+
+    def resolve_voice(self) -> None:
+        if self.voice_pending is not None:
+            try:
+                self.file_path, _ = self.voice_pending.result()
+            except CancelledError:
+                pass
+            finally:
+                self.voice_pending = None
 
 
 # 派活成功后先回一句占位（纯模板，不走模型、不写 L3）。
@@ -996,8 +1017,20 @@ class DaFeiYuBotCore:
             results.append((gid, resp))
         return results
 
-    def _handle_command(self, group_id: str, sender: str, text: str) -> BotResponse | None:
+    def _handle_command(
+        self, group_id: str, sender: str, text: str, *, defer_voice: bool = False, allow_voice: bool = True
+    ) -> BotResponse | None:
         cmd = text.strip()
+        voice_command = voice_tts.VOICE_COMMAND.match(cmd)
+        if voice_command:
+            spoken_text = cmd[voice_command.end():].strip()
+            if not spoken_text:
+                return BotResponse(should_reply=True, text="用法：/语音 要念的内容")
+            response = BotResponse(should_reply=True, text=spoken_text, voice_only=True)
+            if allow_voice:
+                response.add_voice(deferred=defer_voice)
+            return response
+
         if cmd in ("/状态", "查鱼", "/鱼状态"):
             st = pet_engine.get_status()
             aff = pet_engine.get_user_affinity(group_id, sender)
@@ -1117,6 +1150,7 @@ class DaFeiYuBotCore:
                 f"• `/总结 [条数]` / `/爬楼`：把刚才错过的群聊压成省流摘要\n"
                 f"• `/立flag 内容` / `/flag` / `/完结flag 编号` / `/翻车flag 编号`：群友 Flag 公开账本\n"
                 f"• `/投喂` / `/摸鱼` / `/状态` / `/鱼塘榜`：养鱼互动\n"
+                f"• `/语音 内容`（或 `/念 内容`）：朗读文字\n"
                 f"• `/记住 内容` / `/记忆` / `/日记` / `/写日记`：四层记忆与日记\n"
                 f"• `/统计`：查看 L2/L2.5 子代理调用统计\n"
                 f"• `/定时` / `/取消定时 ID`：定时提醒或 AI 定时任务\n"
@@ -1628,6 +1662,9 @@ class DaFeiYuBotCore:
         image_path: Path | None = None,
         force_trigger: bool = False,
         quoted_sender: str = "",
+        *,
+        defer_voice: bool = False,
+        allow_voice: bool = True,
     ) -> BotResponse:
         now = time.time()
         clean_text = (text or "").strip()
@@ -1680,7 +1717,9 @@ class DaFeiYuBotCore:
 
         # 3. 优先处理快捷养成指令
         if clean_text:
-            cmd_resp = self._handle_command(group_id, sender, clean_text)
+            cmd_resp = self._handle_command(
+                group_id, sender, clean_text, defer_voice=defer_voice, allow_voice=allow_voice,
+            )
             if cmd_resp is not None:
                 self._cancel_pending(group_id)
                 pet_engine.append_history(
@@ -1754,7 +1793,7 @@ class DaFeiYuBotCore:
         # 已经决定正式回复，作废本群可能还挂着的判定，避免二次发言
         self._cancel_pending(group_id)
 
-        return self._compose_reply(
+        response = self._compose_reply(
             group_id=group_id,
             sender=sender,
             text=clean_text,
@@ -1765,6 +1804,15 @@ class DaFeiYuBotCore:
             image_only=image_only_wake,
             vision_note=vision_note,
         )
+        if (
+            allow_voice
+            and response.should_reply
+            and response.text
+            and voice_tts.VOICE_REQUEST.search(clean_text)
+            and (force_trigger or any(f"@{name}".lower() in clean_text.lower() for name in self._name_prefixes()))
+        ):
+            response.add_voice(deferred=defer_voice)
+        return response
 
     # ------------------------------------------------------------------
     # 链接理解：消息入口静默判定 → 后台读懂 → 只留 L3 注文
@@ -1791,9 +1839,6 @@ class DaFeiYuBotCore:
         if not urls:
             return
         if not settings.ENABLE_TOOL_ROUTER or not settings.has_valid_api_key:
-            return
-        ok_dsh, _detail = is_dsh_available()
-        if not ok_dsh:
             return
 
         recent = pet_engine.get_recent_history(group_id, limit=6)
