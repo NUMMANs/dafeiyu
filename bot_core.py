@@ -2920,13 +2920,18 @@ class DaFeiYuBotCore:
             # 冷场分享的正文是后台线程直接拼的，没有她自己的 [图:xxx] 请求，就不配图
             sticker = None
             sticker_url = sticker_manager.to_web_url(sticker)
-            pet_engine.append_history(
-                group_id=gid,
-                sender=settings.BOT_NAME,
-                role="assistant",
-                content=text,
-                sticker_url=sticker_url,
-            )
+            # 简报是机器播报，不是她说的话：不进 L3 历史，也不参与夜间复盘的
+            # 「她的发言」统计。2026-11-30 复盘里均长 99.5 字、超 120 字 5 条，
+            # 其中 4 条就是 247~361 字的简报——把她真实的 70 字均长拉高了 40%，
+            # 还被判成「甩简报刷屏」。生活线照旧入库：那是她自己挑的一件事。
+            if not is_brief:
+                pet_engine.append_history(
+                    group_id=gid,
+                    sender=settings.BOT_NAME,
+                    role="assistant",
+                    content=text,
+                    sticker_url=sticker_url,
+                )
             # 她自己发的这条也算「群里刚有动静」：否则下个心跳可能又判定安静而连着开新话题
             self._last_group_activity_ts[gid] = now
             self._last_bot_reply_ts[gid] = now
