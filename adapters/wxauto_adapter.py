@@ -202,10 +202,20 @@ class WxAutoAdapter:
                     gap = min(gap, tuning.get_float("BUBBLE_GAP_MIN_SEC", settings.BUBBLE_GAP_MIN_SEC))
                 gaps.append(gap)
                 time.sleep(gap)
-            if self._safe_send(wx, text, who, action):
+            ok = self._safe_send(wx, text, who, action)
+            if ok:
                 sent_any = True
                 prev = text
                 lengths.append(len(text))
+            # 逐条留痕：12-01 17:02 群友连问「咋没发全」「咋还有半句话」，
+            # 日志里只有汇总的「2 条 × 17/13 字」，看不出是哪一条没落地，
+            # 也没法区分「发丢了」还是「内容本身就像半句话」。这条日志就是给夜里复盘用的。
+            logger.log(
+                logging.INFO if ok else logging.WARNING,
+                "[%s] 🫧 第 %d/%d 条%s（%d 字）：%s",
+                who, idx + 1, len(texts), "已发" if ok else "没发出去",
+                len(text), text[:16],
+            )
         # 气泡级的复盘证据：夜间任务只看 DB 拿不到「条与条之间等了多久」，
         # 这里留一行就够它判断是像手打还是一口气倒豆子。
         if sent_any and lengths:
