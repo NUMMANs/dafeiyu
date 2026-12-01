@@ -20,6 +20,17 @@ UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 # 让它覆盖继承来的旧值。
 load_dotenv(BASE_DIR / ".env", override=True)
 
+# wechatauto 自带的「写操作节流」有两层：每次写至少隔 2.5~6 秒，且 120 秒内写满 6 次
+# 就冷却 30~75 秒。两层都和我们自己的气泡节奏（`_bubble_gap`，tuning 热调）叠在一起：
+# 2026-11-30 12:17:49 那轮撞上「120s 内已写 6 次」，冷却 68 秒，整轮 5 条气泡磨了 90.4 秒，
+# 把 1 秒一次的巡检拖住了一分半（11-28 14:38 冷却 73s、11-29 18:16 冷却 48s 也是同一处）。
+# 而且它会把我们调好的条间间隔顶到 2.5~6 秒，「🫧 气泡节奏」日志里的秒数就不是真实间隔了。
+# 用户要求取消这条限制：这里把两层都置 0（= 不限次数、无最小间隔），节奏统一由
+# BUBBLE_GAP_* 与 humanize.typing_delay 决定，想改回来把这两个值写成非 0 即可。
+# 打字节奏（type_gap）、光标曲线、抖动等待（nap）不受影响，仍然生效。
+os.environ.setdefault("WECHATAUTO_WRITE_BURST", "0")
+os.environ.setdefault("WECHATAUTO_WRITE_GAP", "0")
+
 
 def _parse_bool(val: str | None, default: bool = True) -> bool:
     if val is None:
@@ -140,6 +151,11 @@ class Settings:
     TOPIC_SHARE_SILENCE_MIN: int = int(os.getenv("TOPIC_SHARE_SILENCE_MIN", "90"))
     TOPIC_SHARE_COOLDOWN_MIN: int = int(os.getenv("TOPIC_SHARE_COOLDOWN_MIN", "150"))
     ENABLE_DAILY_LIFE: bool = _parse_bool(os.getenv("ENABLE_DAILY_LIFE"), True)
+    # 2026-12-01 起生活线改成夜里生成（0:45 夜间任务 `PY daily_life.py --plan` 落盘），
+    # 运行时只读不现编：聊天路径上现编要么拖十几秒、要么等她答「在干嘛」时才编，
+    # 编出来的东西和群聊前半段对不上。真缺了就当今天没有生活线（context_line 返回空）。
+    # 只在机器整夜休眠、夜间任务没跑成时才临时设 1 顶一天。
+    LIFE_GENERATE_INLINE: bool = _parse_bool(os.getenv("LIFE_GENERATE_INLINE"), False)
     LIFE_SHARE_PROB: float = float(os.getenv("LIFE_SHARE_PROB", "0.45"))
     LIFE_MAX_CHARS: int = int(os.getenv("LIFE_MAX_CHARS", "60"))
     LIFE_WRITER: str = (os.getenv("LIFE_WRITER", "codebuddy").strip().lower() or "codebuddy")

@@ -29,7 +29,7 @@ import logging
 import random
 import re
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -41,6 +41,9 @@ logger = logging.getLogger("dafeiyu.life")
 
 STATE_PATH: Path = BASE_DIR / "state" / "daily_life.json"
 MD_PATH: Path = BASE_DIR / "state" / "daily_life.md"
+# 前一天那份清单。新的一天一生成，`daily_life.md` 就被今天的覆盖了，而 0:45 写的是
+# **昨天**的日记——留一份昨天的在这里，夜间任务先跑生成还是先写日记都不影响。
+PREV_MD_PATH: Path = BASE_DIR / "state" / "daily_life_prev.md"
 
 # 一天的骨架：时间点 / 在做什么 / 给模型的提示。
 # 用户的例子是「9 点刷手机、10 点出门」，所以白天的骨架就照这个来；
@@ -515,6 +518,15 @@ def ensure_today(brain, now: datetime | None = None) -> dict:
                     "titles": [str(s.get("title") or "")[:24] for s in prev],
                 }
             ]
+            # 昨天那份清单另存一份：紧接着 `_save` 会用今天的覆盖 `daily_life.md`，
+            # 而 0:45 的日记写的是昨天，得让它还能读到昨天的生活。
+            try:
+                if MD_PATH.is_file():
+                    text = MD_PATH.read_text(encoding="utf-8")
+                    if str(state.get("date") or "") in text:
+                        PREV_MD_PATH.write_text(text, encoding="utf-8")
+            except OSError as exc:
+                logger.warning("🗓️ 前一天生活清单备份失败（不影响今天）: %s", exc)
         state["date"] = today
         state["slots"] = slots
         state["gen_fail_ts"] = 0
@@ -853,17 +865,75 @@ def snapshot() -> dict:
     }
 
 
-if __name__ == "__main__":
+def plan(brain, target: str = "today", *, force: bool = False) -> dict:
+    """把「今天的生活」提前编出来并落盘（0:45 夜间任务用）。
+
+    以前是懒生成：等第一次真要分享时才编，白天谁问「你在干嘛」就得现编十几秒，
+    而且那会儿编出来的东西跟前面几小时的群聊对不上。现在挪到夜里编好，
+    白天只读，`context_line` / `question_hint` 随时都有货。
+
+    target="tomorrow" 供 23 点后跑的场景用；0:45 跑时用默认的 today 就是新的一天。
+    """
+    when = datetime.now() if target == "today" else datetime.now() + timedelta(days=1)
+    day = today_str(when)
+    state = _load()
+    if state.get("date") == day and state.get("slots"):
+        if not force:
+            logger.info("🗓️ %s 的生活线已经有了（%d 条），不重编", day, len(state["slots"]))
+            return state
+        # 重编只清这一天的事，recent / shared_texts 留着（防重复还要用）
+        with _lock:
+            st = _load()
+            st["slots"] = []
+            st["gen_fail_ts"] = 0
+            _save(st)
+    return ensure_today(brain, when)
+
+
+def _print_state(state: dict) -> None:
+    day = str(state.get("date") or "")
+    slots = state.get("slots") or []
+    if not slots:
+        print(f"🗓️ {day or '今天'} 没有生成出生活线（模型没给出足够的条目，或写手不可用）")
+        return
+    print(f"🗓️ {day} 生活线 {len(slots)} 条：")
+    for slot in slots:
+        detail = str(slot.get("detail") or "").strip()
+        tail = f"｜{detail}" if detail else ""
+        print(f"   {slot.get('at')} {slot.get('kind')}：{slot.get('title')}{tail}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
     import os
-    import sys
+
+    ap = argparse.ArgumentParser(description="大肥鱼今日生活线：生成 / 查看")
+    ap.add_argument("--plan", action="store_true", help="生成生活线并落盘（夜间 0:45 任务用）")
+    ap.add_argument("--regen", action="store_true", help="--plan 的旧名字，带 --force 的意思")
+    ap.add_argument("--for", dest="target", choices=("today", "tomorrow"), default="today",
+                    help="生成哪一天（默认今天）")
+    ap.add_argument("--force", action="store_true", help="已经有了也重编")
+    ap.add_argument("--json", action="store_true", help="只打印 JSON 快照")
+    args = ap.parse_args(argv)
 
     os.chdir(BASE_DIR)
-    if "--regen" in sys.argv:
+    if args.plan or args.regen:
         from brain import brain as brain_singleton
 
-        STATE_PATH.unlink(missing_ok=True)
-        ensure_today(brain_singleton)
-    print(json.dumps(snapshot(), ensure_ascii=False, indent=2))
-    if MD_PATH.is_file():
-        print()
-        print(MD_PATH.read_text(encoding="utf-8"))
+        state = plan(brain_singleton, args.target, force=args.force or args.regen)
+    else:
+        state = _load()
+    if args.json:
+        print(json.dumps(snapshot(), ensure_ascii=False, indent=2))
+    else:
+        _print_state(state)
+        if MD_PATH.is_file():
+            print()
+            print(MD_PATH.read_text(encoding="utf-8").strip())
+    return 0 if (state.get("slots") or []) else 1
+
+
+if __name__ == "__main__":
+    import sys
+
+    raise SystemExit(main(sys.argv[1:]))

@@ -1256,8 +1256,9 @@ class DaFeiYuBrain:
                 # 被问时素材只给最近两段：摆三五条在眼前，它就会一口气全念出来，
                 # 变成「中午…下午…晚上…」的行程汇报。念不全反而更像聊天。
                 life_note = daily_life.context_line(max_items=2 if life_hint else 3)
-                if not life_note:
-                    # 今天还没生成过：后台补一条，这轮先不带，下次问起就能对上
+                if not life_note and settings.LIFE_GENERATE_INLINE:
+                    # 只在这台机器整夜没跑成夜间任务、临时把 LIFE_GENERATE_INLINE 打开时
+                    # 才现编（默认关）：正常情况下今天的生活线在 0:45 已经落盘了。
                     daily_life.ensure_today_async(self)
             except Exception as exc:  # noqa: BLE001 - 生活线读不出来不影响聊天
                 logger.warning("今日生活：上下文读取失败: %s", exc)

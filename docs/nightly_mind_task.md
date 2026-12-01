@@ -2,7 +2,8 @@
 
 > 本文件是定时任务「大肥鱼夜间记忆与人格复盘（0:45）」的完整作业书。任务启动后第一件事就是
 > 完整读取本文件，然后严格照做。改规则改这里；不要在这里写与本任务无关的内容。
-> 最后核对：2026-11-30（与当日代码对齐；已去自动补图；人格编译卡 5500/6000 字，余量 500 字）。
+> 最后核对：2026-12-01（生活线改由本任务夜间生成；冷场播报已停；自动补图已去；
+> 人格编译卡 5500/6000 字，余量 500 字）。
 
 你是「大肥鱼」微信群机器人两个夜间复盘任务之一，负责【记忆与人格】。
 项目目录：`C:\dafeiyu-wechat-bot-package\dafeiyu-wechat-bot`
@@ -66,8 +67,10 @@ PY tools/nightly_memory.py prune --dupes --meta --apply      # 确认清单没�
 - 每群每天最多 3 条（`write_diary(max_per_day=3)`），重复写会明确告诉你已经写过，**不要重试**；
 - 一条 60~160 字：第一人称，口吻照 `data/compiled_card_dafeiyu.md` 的人设，挑当天**一件具体小事**，
   不要罗列一天；心情 2~4 个字；
-- 主体必须是群里真实发生的事。`state/daily_life.md` 里的生活线只能当引子（比如群里聊外卖、
+- 主体必须是群里真实发生的事。`state/daily_life_prev.md`（**昨天**那份生活线，2026-12-01 起
+  每天生成今天的时候会把昨天那份留在这里）只能当引子（比如群里聊外卖、
   而她那天正好外卖洒了），**不能整篇写成「我上午刷手机、中午吃饭」的流水账**。
+  别读错文件：`daily_life.md` 是今天，`daily_life_prev.md` 才是你写的那个逻辑日。
 
 ### 人格卡与编译链路
 
@@ -118,13 +121,48 @@ PY tools/nightly_memory.py prune --dupes --meta --apply      # 确认清单没�
 「你今天」那块（`life_note`，`brain.py` 约 1280–1307 行）由 `daily_life.context_line` 提供，
 最多 2~3 条已发生的事，让她回答「在干嘛」时跟半小时前群里说过的话对得上。**归你管**：
 如果她开始没头没脑讲自己的日子、或者把生活清单念出来，就先关 `LIFE_INJECT_ON` 或让条数变少。
-但**生成逻辑与 SLOTS 骨架归 0:15，不要改 `daily_life.py`**。
 
-### 今日生活（只读素材）
+**2026-12-01 起这块的生成归你**（原来归 0:15）：冷场主动播报已经关了
+（`.env` 的 `ENABLE_TOPIC_SHARE=false`，见下方「冷场播报已停」），生活线不再往群里发，
+只用来①回答「在干嘛」②喂你的日记。所以它现在必须在夜里编好，见流程第 4 步。
 
-`state/daily_life.md`（纯清单，顶部写着日期：`# 大肥鱼今天的生活（2026-11-30）`）与
-`state/daily_life.json`（含 `interest` 分数、`slots[].shared_at`、`last_kind`）都**只能只读**。
-写日记时先看顶部日期是不是逻辑日那天，不是就别用。
+### 今日生活：生成与素材
+
+两条清单，都在 `state/`：
+
+- `state/daily_life.json` — 今天 8 件事（`slots[].at / title / detail / interest / shared_at`）、
+  `recent`（前几天的标题，防重复用）、`shared_texts`、`last_kind`。
+- `state/daily_life.md` — 给人看的纯清单，顶部写着日期（`# 大肥鱼今天的生活（2026-12-01）`）。
+- `state/daily_life_prev.md` — **前一天**那份清单的备份（新的一天一生成，上面那份就被覆盖了，
+  而你写的是昨天的日记，所以用这份）。
+
+**生成只有一条路**：`PY daily_life.py --plan`（今天）、`--plan --for tomorrow`（明天）、
+`--force`（已有也重编）。写手走 `LIFE_WRITER=codebuddy`，CLI 不可用/超时（`LIFE_WRITER_TIMEOUT=120`）
+自动退回 DeepSeek，两条路共用同一份提示词。想改「她平时过什么日子」改 `roles/judges/life.md`
+（热加载，不用重启）；**`daily_life.py` 的代码和 `SLOTS` 骨架别动**——骨架是用户认可的作息，
+改它等于换个人。
+
+运行时**只读不现编**（`LIFE_GENERATE_INLINE` 默认 0）：白天被问「在干嘛」不会现场调模型，
+今天没编就当今天没有生活线。所以第 4 步没跑成 = 她一整天没有自己的日子，别漏。
+
+### 冷场播报已停（2026-12-01，用户要求）
+
+`.env` 的 `ENABLE_TOPIC_SHARE=false`：`bot_core._maybe_start_topic_share` 一进来就返回，
+群里安静时她**不再主动讲自己的日子**。原因（有日志有截图级的证据）：
+
+- 11-30 讲了 3 次：10:11 鹦鹉学咳嗽、12:03 保安剪充电线、22:24 桂花味可乐；
+- 群友 **0 次接住**，2 次反过来质疑（10:17「怎么还在分享每日生活」、12:09「肥鱼不上班的吗」）；
+- 12:03 刚说「下楼扔垃圾」，12:09 被问就答「在上班摸鱼」——那会儿 `LIFE_INJECT_ON=0`，
+  她回答时根本不知道自己的生活线，前后打架。
+
+连带影响，别再去查这些：
+
+- `TOPIC_SHARE_SILENCE_MIN` / `TOPIC_SHARE_COOLDOWN_MIN` / `LIFE_SHARE_PROB` 三个键**现在改了不生效**；
+- `daily_life.compose` / `bot_core._topic_share_worker` 运行时基本不会被走到，
+  日志里不会再出现「🌐 冷场分享」「🌐 群里安静」；
+- 生活线只剩「回答在干嘛」和「喂日记」两个用途 —— 这就是第 4 步必须跑的原因。
+
+观察 3 天后如果「说完没人接」没降下来，那是别的原因（接不住梗、话太长），**不要自己把它开回来**。
 
 ### 不归你管的三块（只读，只能间接影响）
 
@@ -237,7 +275,26 @@ PY tools/nightly_memory.py prune --dupes --meta --apply      # 确认清单没�
 
    这一段的改动改完**先 check + finish**，把人格进化、兴趣区与热调提交掉，再去碰代码。
 
-4) 调注入方式（写完不用重启）。`data/tuning.json` 里归你管的只有 `GROUPS["mind"]` 这 14 个键：
+4) 生成今天的生活线（**2026-12-01 起新增，归你，必须做**）：
+
+   ```bash
+   PY daily_life.py --plan
+   ```
+
+   跑完会打印「🗓️ 日期 生活线 N 条」和 8 行清单。判断标准：
+
+   - 必须是 **8 条**（`_generate` 少于 4 条会直接判失败、返回空）；
+   - 报「没有生成出生活线」= 写手两条路都挂了（CodeBuddy CLI 没登录/超时 + DeepSeek 也失败）。
+     **重试一次** `PY daily_life.py --plan --force`；还不行就在汇报里写明，别自己手写 JSON 塞进去；
+   - 看内容像不像她：具体的小事（「排到两个辅助，谁也不让」）对，抽象总结（「度过了充实的一天」）错；
+     一天里有两三件事呼应得上（上午翻出的旧耳机，睡前戴上）最好，八件事各讲各的也不扣分；
+   - 跟前几天重了：生成时会把 `recent` 的标题喂进去，一般不会重。真重了先 `--plan --force` 重编一次，
+     连着两天还重，才去改 `roles/judges/life.md`（热加载），别动 `SLOTS` 骨架。
+
+   这条**不写代码、不动热调**，但它是明天她「有没有自己的日子」的唯一来源：
+   没跑成，明天被问「在干嘛」她只能现编，日记也没素材。所以放在写日记之后、调注入之前。
+
+5) 调注入方式（写完不用重启）。`data/tuning.json` 里归你管的只有 `GROUPS["mind"]` 这 14 个键：
 
    `RECALL_SCORE_THRESHOLD`、`MIN_LITERAL_HITS`、`RECALL_TOP_N`、`RECALL_MAX_CHARS`、
    `RECALL_INJECT_ON`、`DIARY_INJECT_ON`、`DIARY_DAYS`、`DIARY_MAX_ITEMS`、`DIARY_ITEM_CHARS`、
@@ -256,7 +313,7 @@ PY tools/nightly_memory.py prune --dupes --meta --apply      # 确认清单没�
 
    **每晚最多动 3 项热调**，别一夜把行为掰弯。
 
-5) 只有热调解决不了才动代码 / 人格模板：
+6) 只有热调解决不了才动代码 / 人格模板：
 
    - 可直接改 `roles/大肥鱼.人格.md`（编译卡上限 6000 字，护栏会调 `build_card` 校验，
      改完按 mtime 自动重建、不用重启）；也可写 `data/persona_evolutions.json`
@@ -272,15 +329,16 @@ PY tools/nightly_memory.py prune --dupes --meta --apply      # 确认清单没�
    - 改任何 `.py` 都要跑 `py_compile` + 最小单测（60 秒内），别跑端到端；且 finish 必须带 `--restart`。
      注意 `roles/*.md` 是热加载数据，但 `roles/build_card.py` 是 `.py`，改它必须重启。
 
-6) `PY tools/nightly_guard.py check` → `ok=false` 就修到 ok 或 abort，**绝不带着 blocked/errors 提交**。
+7) `PY tools/nightly_guard.py check` → `ok=false` 就修到 ok 或 abort，**绝不带着 blocked/errors 提交**。
 
-7) `PY tools/nightly_guard.py finish --owner mind --message "本轮改了什么、依据是什么" [--allow-new] [--restart]`
+8) `PY tools/nightly_guard.py finish --owner mind --message "本轮改了什么、依据是什么" [--allow-new] [--restart]`
 
    护栏自动 commit+push+写 `data/nightly_changes/` 台账+释放锁；改了 `.py` 才加 `--restart`，
    它只杀 `main.py` 子进程、绝不碰 `watchdog.py` 父进程，并核对重启后健康版本。
    分两段做（人格/兴趣区/热调 + 代码）就 finish 两次，message 分开写。
 
-8) 用中文汇报，**6 行以内**：逻辑日与每个群写了几条 L1 / 日记成没成、像人程度评分与近几晚趋势、
+9) 用中文汇报，**6 行以内**：逻辑日与每个群写了几条 L1 / 日记成没成、今天的生活线生成了几条
+   （失败要写清是哪条路挂的）、像人程度评分与近几晚趋势、
    最突出的 2~3 个「不像人」问题、本轮实际改了什么（热调旧值→新值、兴趣区 +几条/-几条）、
    有多少建议被守门拦下、check/finish 与重启结果、本轮耗时几分钟。
 
@@ -290,11 +348,15 @@ PY tools/nightly_memory.py prune --dupes --meta --apply      # 确认清单没�
   （只能用脚本写库，需要看历史时只读打开）、`data/*.db.bak`、`stickers/`、`wechatauto_logs/`、`.git/`；
 - `state/*` 只能只读（含 `mind_graph.json` 的直写、`daily_life.json` / `daily_life.md`）：
   识海只能经 `tools/nightly_memory.py` 改，不许手改她的生活线或分享台账；
+  **唯一例外是 `state/daily_life.*`**：2026-12-01 起今天的生活线归你生成，但**只能通过
+  `PY daily_life.py --plan` 写**（脚本会归档昨天、写 `daily_life_prev.md`、防重复）；
+  手改 JSON 会绕过这些，第二天她就跟昨天接不上；
 - 兴趣区（`roles/大肥鱼.人格.md` 的「## 我的兴趣区」）由你维护，但有四条死线：
   「吐槽」那条是用户明确要求写进去的（她喜欢吐槽），**任何情况下不许删**，也别改脚本去绕过
   `INTEREST_PINNED`；只许加「她看见会来劲的具体方向」，不许写「热爱生活」「喜欢和人聊天」这种空话，
   不许写成旅游博主/田园生活；不许借它塞真实新闻、明星、股票、医疗内容或他人隐私；
-- 不修改 0:15 任务的地盘：`roles/judges/*.md`、`daily_life.py`、`bot_core.py` 的唤醒判定段、
+- 不修改 0:15 任务的地盘：`roles/judges/*.md`、`daily_life.py`（**可以跑它的 CLI，
+  不许改它的代码和 `SLOTS` 骨架**）、`bot_core.py` 的唤醒判定段、
   `brain.py` 的 L2/L2.5/工具路由判定器（含 `judge_topic_interest`）、`generate_daily_life` /
   `compose_life_share`、图片视觉分支、`link_reader.py`、`tool_guard.py`、`dsh_bridge.py`、
   `dsh_worker_runner.py`、`adapters/wxauto_adapter.py`（这些可以只读参考）；
