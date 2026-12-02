@@ -595,6 +595,42 @@ def finalize_bubbles(text: str, mood: str, has_image: bool = False) -> list[str]
     return bubbles
 
 
+def _rewrite_life_echo(
+    client, model: str, asked: str, bubble: str, source: str, voice_hint: str
+) -> str:
+    """把「照抄今天生活线原句」的那条气泡改写成她自己的话，返回一条新气泡（失败给空串）。
+
+    为什么单独问一次、而不是把整轮对话重发一遍：整轮前缀 5 万 tk，
+    而这里只需要「改写这一句」的信息量；而且只有真的照抄时才发生，日常零开销。
+    """
+    prompt = (
+        "你刚在群里说了一句话，其中这条是从你今天的备忘录里**原样抄**出来的：\n"
+        f"「{bubble}」\n\n"
+        f"备忘录原文：「{source}」\n\n"
+        f"群里当时说的是：{asked}\n\n"
+        "【重写这一条】用你平时说话的样子讲那件事：只留一个具体细节，"
+        "别出现备忘录里的整句，也别写成汇报（不要「今天」开头、不要总结感想）。"
+        "这条要能顺在群里那句话后面，不突兀。\n"
+        "- 15~30 字，就一条；不要用 || 分段，不要 Markdown，不要加引号。\n"
+        f"- 口吻：{voice_hint}\n"
+        "- 只输出这一条，别的什么都别写。"
+    )
+    try:
+        resp = client.chat.completions.create(
+            model=model,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=1.0,
+            max_tokens=120,
+        )
+        text = (resp.choices[0].message.content or "").strip()
+    except Exception as exc:  # noqa: BLE001 - 改写失败不该把整轮回复带崩
+        logger.warning("🗓️ 生活线改写失败: %s", exc)
+        return ""
+    text = strip_think(text)
+    text = (text.splitlines()[0] if text else "").strip()
+    return text.strip("「」\"'“”‘’").strip()[:60]
+
+
 def _encode_image_data_url(image_path: Path) -> str:
     mime, _ = mimetypes.guess_type(str(image_path))
     if not mime or not mime.startswith("image/"):
@@ -1288,6 +1324,40 @@ class DaFeiYuBrain:
         logger.info("%s 表情包审核 [%s] 关键词=%s: %s", "✅" if ok else "🚫", image_path.name, keyword, why)
         return ok, why
 
+    def _deecho_life(
+        self, bubbles: list[str], client, model: str, text: str, voice_hint: str
+    ) -> list[str]:
+        """把「照抄今天生活线原句」的气泡改写成她自己的话——生活线的二次处理。
+
+        生活线是写手替她记的**备忘录**：叙述体、句子常被截成半截、和群里正聊的事没关系。
+        2026-12-01 17:02 她原样贴了 12:40 那段的尾巴「最后连汤一起喝了」，
+        群友连问「咋没发全」「咋还有半句话」——不是她不会说话，是把素材当台词了。
+
+        两道保险：① ``context_line`` 的指令已经写明不许照抄；这里在出口再拦一遍，
+        真照抄就单独问一次模型重写，改写还是照抄就把这条撤掉（宁可少一条气泡，
+        也不把备忘录原文发出去）。只有命中时才多一次调用，日常零开销。
+        """
+        try:
+            import daily_life
+        except Exception:  # noqa: BLE001 - 拦不住就算了，不能影响正常回复
+            return bubbles
+        out: list[str] = []
+        for bubble in bubbles:
+            source = daily_life.verbatim_source(bubble)
+            if not source:
+                out.append(bubble)
+                continue
+            logger.info("🗓️ 这条是生活线原文，改成自己的话: %s", bubble[:30])
+            fresh = _rewrite_life_echo(client, model, text, bubble, source, voice_hint)
+            if fresh and not daily_life.verbatim_source(fresh):
+                logger.info("🗓️ 改写结果: %s", fresh[:40])
+                out.append(fresh)
+            else:
+                logger.info("🗓️ 改写没拿出可用的话，这条不发（不把备忘录原文贴出去）")
+        if not out:
+            logger.info("🗓️ 整轮都是生活线原文，改写也没成，这轮不说话")
+        return out
+
     def reply(
         self,
         sender: str,
@@ -1956,6 +2026,10 @@ class DaFeiYuBrain:
                 mood,
                 has_image=bool(sticker_request),
             )
+            # 生活线二次处理：照抄今天备忘录原句的气泡，改写成她自己的话
+            # （只在注入了生活线、且是正常闲聊时才做；看图/接话/任务播报不碰）
+            if bubbles and life_note and not (used_vision or interest_hint or job_report):
+                bubbles = self._deecho_life(bubbles, client, model, text, voice_hint)
             # 智谱视觉挂了、退回 DeepSeek 原生看图时没走 describe 那一步，vision_summary 是空的，
             # 图片摘要就永远写不回历史，下次追问她等于失忆。用她这轮的回复兜底当摘要。
             if not vision_summary and used_vision and image_path is not None:

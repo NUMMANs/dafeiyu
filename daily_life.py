@@ -706,6 +706,66 @@ def _slot_sentence(slot: dict) -> str:
     return detail
 
 
+# 连续多少个字一字不差才算「照抄」。8 个字大约是一句话的骨架，
+# 短于这个长度的巧合重合太常见（「然后就没有了」之类），不值得拦。
+_ECHO_MIN_CHARS = 8
+
+
+def _squash(text: str) -> str:
+    """掐掉标点和空白，只留字：比对「是不是同一句」时，格式不该影响判断。"""
+    return re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", text or "")
+
+
+def _longest_common(a: str, b: str) -> str:
+    """最长公共子串。生活线一段几十字、气泡也就几十字，普通 DP 足够快。"""
+    if not a or not b:
+        return ""
+    best_len = 0
+    best_end = 0
+    prev = [0] * (len(b) + 1)
+    for i in range(1, len(a) + 1):
+        cur = [0] * (len(b) + 1)
+        ai = a[i - 1]
+        for j in range(1, len(b) + 1):
+            if ai == b[j - 1]:
+                cur[j] = prev[j - 1] + 1
+                if cur[j] > best_len:
+                    best_len = cur[j]
+                    best_end = i
+        prev = cur
+    return a[best_end - best_len : best_end]
+
+
+def verbatim_source(text: str, min_chars: int = _ECHO_MIN_CHARS) -> str:
+    """这句是不是把今天生活线的原句照抄出来了？是就返回被抄的那段原文，否则空串。
+
+    2026-12-01 17:02 的现场：群里问「肥鱼晚上玩什么」，她第一条气泡直接是
+    「下锅捞出来全破了，最后连汤一起喝了」——和 12:40 那段 detail 的尾巴
+    「最后连汤一起喝了」整整 8 个字一字不差，群友当场问「咋没发全」「咋还有半句话」。
+    生活线是**写手替她记的备忘录**，照抄出来就是往群里贴备忘录：
+    语气是第三人称的叙述、句子被截成半截、还跟群里正聊的事没关系。
+
+    所以这里做成可复用的判据：白天回复生成后拿气泡逐条比一遍，
+    命中就交给 brain 改写成她自己的话（见 ``brain._deecho_life``）。
+    """
+    now = datetime.now()
+    state = _load()
+    if state.get("date") != today_str(now):
+        return ""
+    probe = _squash(text)
+    if len(probe) < min_chars:
+        return ""
+    for slot in state.get("slots") or []:
+        for field in ("detail", "title"):
+            source = str(slot.get(field) or "")
+            squashed = _squash(source)
+            if len(squashed) < min_chars:
+                continue
+            if len(_longest_common(probe, squashed)) >= min_chars:
+                return source
+    return ""
+
+
 def context_line(max_items: int = 3) -> str:
     """给正常回复用的「你今天」块：让别人问起「在干嘛」时她前后对得上。
 
@@ -726,8 +786,15 @@ def context_line(max_items: int = 3) -> str:
     if not lines:
         return ""
     return (
-        "【你今天】（你自己过的日子，不是群里谁说的。下面是素材不是稿子："
-        "别人问起就挑最想说的一两件讲，别按时间顺序一条条念，也别把整天倒出来）\n"
+        "【你今天】（你自己过的日子，不是群里谁说的）\n"
+        "下面这些是**备忘录，不是台词**：\n"
+        "1. 讲的时候一律换成你自己的话，**不许照抄下面任何一句**，最多留一个具体细节"
+        "（哪个东西坏了、谁说了句什么）；\n"
+        "2. 别人问起才讲。回答别的问题时，**别先把自己今天的事贴一条上去再回答**——"
+        "2026-12-01 就是这么翻车的：人家问「晚上玩什么」，她先发一句"
+        "「下锅捞出来全破了，最后连汤一起喝了」，群友全在问「咋没发全」；\n"
+        "3. 挑最想说的一两件讲，别按时间顺序一条条念，也别把整天倒出来。\n"
+        "4. 一句备忘录里常有两三个细节，只挑一个说，剩下的烂在肚子里才像真的。\n"
         + "\n".join(lines)
     )
 
