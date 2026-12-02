@@ -210,9 +210,14 @@ def build_report(day: str) -> str:
     return "\n".join(lines)
 
 
+def report_path(day: str) -> Path:
+    """某天报告该落在哪（文件不一定已经生成）。"""
+    return STATS_DIR / f"子代理调用统计_{day}.txt"
+
+
 def write_report(day: str) -> Path:
     """把某天报告写成 txt，返回文件路径。"""
-    path = STATS_DIR / f"子代理调用统计_{day}.txt"
+    path = report_path(day)
     content = build_report(day)
     tmp = path.with_suffix(".txt.tmp")
     tmp.write_text(content + "\n", encoding="utf-8")

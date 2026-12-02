@@ -1,4 +1,5 @@
 import argparse
+import faulthandler
 import logging
 import threading
 
@@ -6,7 +7,7 @@ import uvicorn
 
 from adapters.ilink_adapter import ILinkAdapter
 from adapters.wxauto_adapter import WxAutoAdapter
-from config import settings
+from config import BASE_DIR, settings
 from self_ops import PORT_BUSY_EXIT_CODE, is_port_in_use
 from web_server import app
 
@@ -20,8 +21,28 @@ logging.basicConfig(level=logging.INFO, format=logging_setup.LOG_FORMAT, handler
 logging_setup.install_file_logging()
 logger = logging.getLogger("dafeiyu.main")
 
+# 崩溃现场：2026-12-02 00:19 主进程以 exit=-1 硬退（不是 42 那种计划内重启），
+# bot.log 里连一行遗言都没有，看门狗只记下「异常退出 (exit=4294967295)」，
+# 事后没法判断是 wechatauto 的 C 层 UIA 调用、还是别的原生代码崩的。
+# faulthandler 会把原生崩溃的线程栈直接写进 logs/crash.log（文件句柄必须常驻，
+# 所以挂在这个模块级变量上，别让它被 GC 掉）。
+_crash_fp = None
+
+
+def _enable_crash_dump() -> None:
+    global _crash_fp
+    try:
+        path = BASE_DIR / "logs" / "crash.log"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _crash_fp = open(path, "a", encoding="utf-8", buffering=1)
+        faulthandler.enable(file=_crash_fp, all_threads=True)
+        logger.info("🧯 崩溃转储已开启：%s（原生崩溃会在这里留下线程栈）", path)
+    except Exception as exc:  # noqa: BLE001 - 转储开不起来也不该拖住启动
+        logger.warning("🧯 崩溃转储开启失败（不影响运行）: %s", exc)
+
 
 def main() -> None:
+    _enable_crash_dump()
     parser = argparse.ArgumentParser(description="大肥鱼 (DeepSeek) 微信群养成机器人")
     parser.add_argument(
         "--mode",

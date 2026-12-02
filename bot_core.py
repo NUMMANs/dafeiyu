@@ -2350,6 +2350,8 @@ class DaFeiYuBotCore:
 
         纯代码统计（计数文件 + 历史表），不调用任何模型。
         0~4 点之间都可以补跑（进程半夜重启也不丢），每份只写一次。
+        **只落盘 + 打日志，不发群**（2026-12-02 起：这属于运维流水，群里没人看，
+        而且 0~4 点之间夜间任务改 .py 触发重启就会重发一遍，12-02 00:03 和 00:24 就发了两份）。
         返回刚生成的 txt 路径；没到点或已经生成过则返回 None。
         """
         dt = datetime.now()
@@ -2358,13 +2360,17 @@ class DaFeiYuBotCore:
         target = (dt - timedelta(days=1)).strftime("%Y-%m-%d")
         if self._last_metrics_date == target:
             return None
+        # 内存标记活不过重启：文件已经在，说明这一份生成过了，别再写一遍
+        if metrics.report_path(target).is_file():
+            self._last_metrics_date = target
+            return None
         try:
             path = metrics.write_report(target)
         except Exception as exc:
             logger.warning("生成 %s 的调用统计失败: %s", target, exc)
             return None
         self._last_metrics_date = target
-        logger.info("📊 已生成 %s 的 L2/L2.5 调用统计: %s", target, path)
+        logger.info("📊 已生成 %s 的 L2/L2.5 调用统计（只存档，不发群）: %s", target, path)
         return path
 
     def _maybe_compress_l3(self, group_id: str) -> dict | None:
@@ -2707,17 +2713,9 @@ class DaFeiYuBotCore:
         self._maybe_compress_l3(group_id)
 
         # 0.1 每天 0:00 之后出一份前一日 L2/L2.5 子代理调用统计（纯代码，不调模型）
-        report_path = self._maybe_write_daily_metrics()
-        if report_path is not None and not self.is_quiet_hours():
-            # 静默期已改成 1:00 起，0 点这段专门留给日报：连 txt 一起发到群里
-            day_label = report_path.stem.rsplit("_", 1)[-1]
-            return BotResponse(
-                should_reply=True,
-                text=f"📊 {day_label} 的 L2/L2.5 子代理调用统计出来了（见附件）",
-                file_path=report_path,
-                mood="smug",
-                status=status,
-            )
+        #     2026-12-02 起只落盘存档，不再发进群里：这是运维流水，群里没人看，
+        #     而且夜间任务改 .py 触发重启后还会重发一遍（12-02 00:03、00:24 连发两份）。
+        self._maybe_write_daily_metrics()
 
         if not settings.ENABLE_SCHEDULED_BUBBLE or self.is_quiet_hours():
             return None

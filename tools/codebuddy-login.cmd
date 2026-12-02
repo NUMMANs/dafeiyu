@@ -5,6 +5,17 @@ cd /d "%~dp0.."
 
 set "CBC=C:\Users\CfLks\.codebuddy-cli\codebuddy.cmd"
 
+rem 2026-12-02: 在 WorkBuddy 里唤起窗口时会继承桌面端注入的 ACC_PRODUCT_CONFIG*
+rem 与 CODEBUDDY_FORCE_*_BUNDLE，CLI 会按 workbuddy 产品身份去找凭证，导致
+rem 「明明登录过还是 401」。这里先清干净，登录态才落默认产品（codebuddy.cn），
+rem 与 dsh_worker_runner._CBC_STRIP_ENV_KEYS 的剥法保持一致。
+set "ACC_PRODUCT_CONFIG="
+set "ACC_PRODUCT_CONFIG_V2="
+set "ACC_PRODUCT_CONFIG_V3="
+set "ACC_PRODUCT_CONFIG_PATH="
+set "CODEBUDDY_FORCE_LITE_WB_BUNDLE="
+set "CODEBUDDY_FORCE_HEADLESS_BUNDLE="
+
 if not exist "%CBC%" (
   echo [ERROR] Official CodeBuddy CLI not found at:
   echo         %CBC%
