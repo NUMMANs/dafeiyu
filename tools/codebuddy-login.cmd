@@ -37,5 +37,13 @@ echo.
 call "%CBC%" %*
 
 echo.
+echo ============================================================
+echo  Verifying credentials (one quick -p call)...
+echo ============================================================
+call "%CBC%" -p "reply with exactly: OK" --output-format json
+echo.
+echo  ^>^> If you see "OK" above, login is good.
+echo  ^>^> If you see 401 / Authentication required, run this again.
+echo.
 echo [exited]
 pause
