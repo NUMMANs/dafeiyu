@@ -370,7 +370,7 @@ def search_bing_rss(
     return "\n".join(lines) if kept > 0 else None
 
 
-def web_search(query: str, max_results: int = 4, with_url: bool = False) -> str:
+def web_search(query: str, max_results: int = 4, with_url: bool = False, *, explain_miss: bool = True) -> str:
     """
     智能检索入口：年份归一化 -> 24h 磁盘缓存 -> 多引擎路由 + 严格质量门禁。
 
@@ -379,7 +379,7 @@ def web_search(query: str, max_results: int = 4, with_url: bool = False) -> str:
     """
     q = _normalize_query(query)
     if not q:
-        return "搜索关键词为空。"
+        return "搜索关键词为空。" if explain_miss else ""
 
     now = time.time()
     cache_key = q if not with_url else f"{q}\u0001link"
@@ -404,6 +404,8 @@ def web_search(query: str, max_results: int = 4, with_url: bool = False) -> str:
             logger.warning("%s 搜索失败 (%s): %s", engine_name, q, exc)
 
     if not result_text:
+        if not explain_miss:
+            return ""
         return f"未能在网上查到关于「{q}」的可靠结果（已拦截无关垃圾页，请直接告知群友暂未查到确切消息，不要瞎编）。"
 
     _DISK_CACHE[cache_key] = {"ts": now, "text": result_text}

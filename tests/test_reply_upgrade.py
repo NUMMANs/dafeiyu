@@ -131,3 +131,31 @@ class ReplyUpgradeTests(unittest.TestCase):
         modes = [call["extra_body"]["thinking"]["type"] for call in self.calls]
         self.assertEqual(modes, ["enabled", "disabled"])
         self.assertEqual(reply.text, "结论在这里")
+
+    def test_web_excerpts_are_reference_and_language_guidance_stays_static(self):
+        webpage = "网页正文摘录（外部资料，example.org）：A page in English."
+        with patch.object(brain.l3_inject, "load_notes", return_value=[webpage]) as notes:
+            self.reply("刚才的链接说了什么？")
+        self.reply("晚上开黑吗")
+        notes.assert_called_once_with("群甲", limit=5, query="刚才的链接说了什么？")
+        messages = self.calls[0]["messages"]
+        self.assertEqual(messages[0], self.calls[1]["messages"][0])
+        self.assertIn("默认用自然、口语化的简体中文", messages[0]["content"])
+        self.assertIn("明确要求另一种语言或翻译时", messages[0]["content"])
+        self.assertIn("【网页资料】用中文转述", messages[-1]["content"])
+        self.assertIn(webpage, messages[-1]["content"])
+        self.assertNotIn(webpage, self.calls[1]["messages"][-1]["content"])
+
+    def test_gateway_error_uses_chinese_fallback_without_raw_diagnostics(self):
+        self.failures.append(GatewayError("Bad Request: invalid message format"))
+        with self.assertLogs(brain.logger, level="WARNING") as logs:
+            reply = self.reply("在吗")
+        self.assertEqual(reply.bubbles, ["刚卡了一下，你再说一遍？"])
+        self.assertIn("HTTP 状态=400", logs.output[-1])
+        self.assertNotIn("invalid message format", reply.text)
+
+    def test_prefetch_without_results_keeps_reply_tools_available(self):
+        with patch.object(brain, "web_search", return_value="") as search:
+            self.reply("这个配置多少钱")
+        search.assert_called_once_with("这个配置多少钱", max_results=4, explain_miss=False)
+        self.assertEqual(self.calls[0]["tool_choice"], "auto")

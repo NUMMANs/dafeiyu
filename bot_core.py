@@ -288,6 +288,28 @@ def _execute_confirmed_action(group_id: str, sender: str, item: dict) -> tuple[s
     return f"⚠️ 未知的待确认操作类型：{action_type}", None
 
 
+IMAGE_QUESTION_WAIT_SEC = 4.0
+IMAGE_DOWNLOAD_WAIT_SEC = 8.0
+_IMAGE_REFERENCE = re.compile(r"看(?:看|下|一下)?(?:这|那)?(?:张)?(?:图|截图|照片)|按图|识图|[这那上前一]张(?:图|截图|照片)|图[里上中]")
+_IMAGE_QUESTION = re.compile(
+    _IMAGE_REFERENCE.pattern + r"|多少钱|什么价|啥价|值不值|能值多少|报价|什么配置|这[台套](?:电脑|配置)"
+    r"|(?:这|那)[个台套张](?:咋样|怎么样|行不行|能不能|能打吗|带得动|哪[里儿]买)"
+)
+_IMAGE_ARTIFACT = re.compile(
+    r"(?:生成|整理|做|导出|保存|输出|给我|发我|写成).{0,14}"
+    r"(?:文档|文件|表格|清单|报告|Excel|CSV|PDF|Word|PPT)", re.I,
+)
+
+
+@dataclass
+class PendingImageQuestion:
+    texts: list[str]
+    due: float
+    defer_voice: bool
+    allow_voice: bool
+    downloading: bool = False
+
+
 class DaFeiYuBotCore:
     """
     大肥鱼核心调度器：
@@ -309,6 +331,7 @@ class DaFeiYuBotCore:
         # L2/L2.5 去抖队列：群里连续发言时先挂起，等停顿够久再判定（适配器每秒 pop 一次）
         self._pending_trigger: dict[str, dict] = {}
         self._pending_lock = threading.Lock()
+        self._pending_image_questions: dict[tuple[str, str], PendingImageQuestion] = {}
         self._last_hungry_bubble_ts: dict[str, float] = {}
         self._last_evening_bubble_date: dict[str, str] = {}
         # 夜间养护：日记按群算（每个群每天各写一条），巩固/备份全局每天只跑一次
@@ -973,12 +996,19 @@ class DaFeiYuBotCore:
             return now >= due or (max_wait > 0 and (now - start) >= max_wait)
 
         with self._pending_lock:
+            due_images = [key for key, item in self._pending_image_questions.items() if now >= item.due]
+            images = [(key, self._pending_image_questions.pop(key)) for key in due_images]
+            for gid, _ in due_images:
+                self._pending_trigger.pop(gid, None)
             due_groups = [gid for gid, item in self._pending_trigger.items() if _is_due(item)]
             items = [(gid, self._pending_trigger.pop(gid)) for gid in due_groups]
-        if not items:
-            return []
 
         results: list[tuple[str, BotResponse]] = []
+        for (gid, sender), question in images:
+            try:
+                results.append((gid, self._reply_to_image_question(gid, sender, question, now)))
+            except Exception:
+                logger.exception("[%s] 等图超时后的回复生成失败", gid)
         for gid, item in items:
             try:
                 should_reply, angle, probe, who = self._judge_pending(item)
@@ -1598,9 +1628,13 @@ class DaFeiYuBotCore:
         text: str,
         now: float,
         quoted_sender: str = "",
+        *,
+        max_age_sec: float | None = None,
     ) -> tuple[Path | None, str]:
         """从本群近期 SQLite 历史图片中智能定位群友提到的图片（支持跨人问图、序号问图、引用图片、连续追问）。"""
         recent_imgs = pet_engine.get_recent_images(group_id, limit=8)
+        if max_age_sec is not None:
+            recent_imgs = [item for item in recent_imgs if now - item["created_ts"] <= max_age_sec]
         if not recent_imgs:
             return None, ""
 
@@ -1609,7 +1643,7 @@ class DaFeiYuBotCore:
             "图", "截图", "截屏", "照片", "战绩", "上面", "刚才", "这张", "那张",
             "看", "识别", "提取", "翻译", "解析", "点评", "吐槽", "啥意思", "写着啥", "几杠几",
         )
-        has_visual_cue = any(k in clean for k in visual_cues)
+        has_visual_cue = any(k in clean for k in visual_cues) or bool(_IMAGE_REFERENCE.search(clean))
 
         # 1. 明确按序号指代历史图片（如“倒数第二张”“第2张”“上一张”）
         req_idx: int | None = None
@@ -1649,10 +1683,62 @@ class DaFeiYuBotCore:
 
         # 4. 跨人问图：群里任意成员 10 分钟内发过图，且当前问题含看图词
         latest = recent_imgs[0]
-        if (now - latest["created_ts"]) <= 600 and has_visual_cue:
+        age = now - latest["created_ts"]
+        if (age <= 600 and has_visual_cue) or (age <= 45 and _IMAGE_QUESTION.search(clean)):
             return Path(latest["image_path"]), latest["sender"]
 
         return None, ""
+
+    def _wait_for_image(self, group_id: str, sender: str, text: str, now: float,
+                        defer_voice: bool, allow_voice: bool) -> bool:
+        if not any(f"@{name}".casefold() in text.casefold() for name in self._name_prefixes()):
+            return False
+        body = self._strip_trigger(text)
+        if body and not _IMAGE_QUESTION.search(body):
+            return False
+        looks_back = any(word in body for word in ("刚才", "上面", "上一张", "前一张", "倒数"))
+        image, _ = self._pick_referenced_image(
+            group_id, sender, text, now, max_age_sec=None if looks_back else 45,
+        )
+        if image is not None:
+            return False
+        key = (group_id, sender)
+        with self._pending_lock:
+            previous = self._pending_image_questions.get(key)
+            if previous is not None:
+                if now >= previous.due:
+                    return False
+                if text not in previous.texts and len(previous.texts) < 6:
+                    previous.texts.append(text)
+                return True
+            self._pending_image_questions[key] = PendingImageQuestion(
+                [text], now + IMAGE_QUESTION_WAIT_SEC, defer_voice, allow_voice,
+            )
+        logger.info("[%s] 等同一群友补发图片", group_id)
+        return True
+
+    def note_following_image(self, group_id: str, sender: str) -> None:
+        """占住已在等待窗内到达的图，给微信解密留出有限时间。"""
+        now = time.time()
+        with self._pending_lock:
+            question = self._pending_image_questions.get((group_id, sender))
+            if question is not None and now < question.due and not question.downloading:
+                question.due = now + IMAGE_DOWNLOAD_WAIT_SEC
+                question.downloading = True
+
+    def _reply_to_image_question(self, group_id: str, sender: str, question: PendingImageQuestion,
+                                 now: float, image_path: Path | None = None) -> BotResponse:
+        self._cancel_pending(group_id)
+        text = "\n".join(part for raw in question.texts if (part := self._strip_trigger(raw)))
+        if not text and image_path is not None:
+            text = "看看我刚发的这张图。"
+        response = self._compose_reply(
+            group_id=group_id, sender=sender, text=text, quoted_sender="",
+            now=now, image_path=image_path, allow_image_lookup=False, history_strip=question.texts,
+        )
+        if question.allow_voice and response.should_reply and response.text and voice_tts.VOICE_REQUEST.search(text):
+            response.add_voice(deferred=question.defer_voice)
+        return response
 
     def handle_message(
         self,
@@ -1665,6 +1751,7 @@ class DaFeiYuBotCore:
         *,
         defer_voice: bool = False,
         allow_voice: bool = True,
+        wait_for_following_image: bool = False,
     ) -> BotResponse:
         now = time.time()
         clean_text = (text or "").strip()
@@ -1691,6 +1778,17 @@ class DaFeiYuBotCore:
             self._recent_group_images[(group_id, sender)] = (image_path, now)
             sticker_manager.maybe_steal_meme(image_path)
             prior_images = self._note_image_burst(group_id, sender, now)
+            if not clean_text:
+                key = (group_id, sender)
+                with self._pending_lock:
+                    question = self._pending_image_questions.get(key)
+                    if question is not None and now < question.due:
+                        del self._pending_image_questions[key]
+                    else:
+                        question = None
+                if question is not None:
+                    logger.info("[%s] 将补发的图片与点名提问合为一轮", group_id)
+                    return self._reply_to_image_question(group_id, sender, question, now, image_path)
             # 群里单纯发了张图没带文字：不是「抽中就念图」，而是先抽、再问她有没有话说
             if not clean_text:
                 if force_trigger:
@@ -1742,6 +1840,12 @@ class DaFeiYuBotCore:
         # 4. 判断文本消息是否触发大肥鱼（L1：@唤名 或 以名字开头）
         triggered = self._is_triggered(group_id, clean_text, force_trigger=force_trigger)
         interest_angle = ""
+        if (
+            wait_for_following_image and triggered and image_path is None and not quoted_sender
+            and self._wait_for_image(group_id, sender, clean_text, now, defer_voice, allow_voice)
+        ):
+            self._cancel_pending(group_id)
+            return BotResponse(should_reply=False)
 
         if image_path is None and not triggered:
             followup_ok, is_quoted = self._followup_gate(group_id, clean_text, quoted_sender)
@@ -1985,7 +2089,7 @@ class DaFeiYuBotCore:
             return None
         return info
 
-    def _route_tool_task(self, group_id: str, sender: str, text: str) -> str:
+    def _route_tool_task(self, group_id: str, sender: str, text: str, *, image_summary: str = "") -> str:
         """
         让轻量判定器决定这句话要不要派活，需要就异步交给后台，返回任务描述。
 
@@ -2003,7 +2107,7 @@ class DaFeiYuBotCore:
                 return ""
             if self._dsh_busy(group_id):
                 return ""
-            return self._dispatch_work_job(group_id, sender, str(cached.get("task") or ""))
+            return self._dispatch_work_job(group_id, sender, str(cached.get("task") or ""), image_summary=image_summary)
 
         if len(body) < tuning.get_int("TOOL_ROUTER_MIN_CHARS", settings.TOOL_ROUTER_MIN_CHARS):
             return ""
@@ -2016,7 +2120,7 @@ class DaFeiYuBotCore:
 
         recent = pet_engine.get_recent_history(group_id, limit=6)
         try:
-            decision = brain.judge_tool_need(sender, body, recent)
+            decision = brain.judge_tool_need(sender, body, recent, image_summary=image_summary)
         except Exception as exc:
             logger.warning("[%s] 工具路由判定异常: %s", group_id, exc)
             return ""
@@ -2024,9 +2128,9 @@ class DaFeiYuBotCore:
         metrics.record("tool_router", group_id, bool(decision.get("need")))
         if not decision.get("need"):
             return ""
-        return self._dispatch_work_job(group_id, sender, str(decision.get("task") or ""))
+        return self._dispatch_work_job(group_id, sender, str(decision.get("task") or ""), image_summary=image_summary)
 
-    def _dispatch_work_job(self, group_id: str, sender: str, task: str) -> str:
+    def _dispatch_work_job(self, group_id: str, sender: str, task: str, *, image_summary: str = "") -> str:
         """真正派一单「干活」任务，供两条判定路径共用。"""
         task = (task or "").strip()[:400]
         if not task:
@@ -2038,7 +2142,7 @@ class DaFeiYuBotCore:
                 task[:80],
             )
             return ""
-        ok, payload = submit_dsh_job(group_id=group_id, sender=sender, task=task)
+        ok, payload = submit_dsh_job(group_id=group_id, sender=sender, task=task, image_summary=image_summary)
         if not ok:
             logger.warning("[%s] 派活给执行助手失败: %s", group_id, payload)
             return ""
@@ -2157,11 +2261,34 @@ class DaFeiYuBotCore:
         被 handle_message（@唤醒/追认/兴趣接话）和 pop_due_triggers（停顿后判定）共用，
         保证两条入口的统计、表情包、历史落库行为完全一致。
         """
-        # 0. 工具路由：先让轻量判定器看这句是不是在指挥我干活。
-        #    要派活就先回一句模板占位（不进 L3），真正的活在 DSH 后台跑，结果由巡检投递回来。
-        #    兴趣接话和看图不走这条路：接话是纯嘴活，看图当场就能办。
-        if not interest_angle and image_path is None:
-            routed_task = self._route_tool_task(group_id, sender, text)
+        # 先定位引用的图片。日常问图由视觉回复，明确要求交付文件时才带摘要派活。
+        effective_image = image_path
+        image_sender = sender if effective_image is not None else ""
+        if effective_image is None and allow_image_lookup and not interest_angle:
+            effective_image, image_sender = self._pick_referenced_image(
+                group_id=group_id, sender=sender, text=text, now=now, quoted_sender=quoted_sender,
+            )
+        prompt_text = self._strip_trigger(text)
+        if not effective_image and not interest_angle and _IMAGE_REFERENCE.search(prompt_text):
+            hint = "没看到你说的那张图，再发一次？"
+            pet_engine.append_history(group_id=group_id, sender=settings.BOT_NAME, role="assistant", content=hint)
+            self._last_bot_reply_ts[group_id] = now
+            return BotResponse(should_reply=True, text=hint, status=pet_engine.get_status())
+
+        image_question = effective_image is not None and (
+            image_path is not None or quoted_sender or _IMAGE_QUESTION.search(prompt_text)
+        )
+        if not interest_angle and not image_only:
+            image_summary = ""
+            if image_question and _IMAGE_ARTIFACT.search(prompt_text) and settings.ENABLE_TOOL_ROUTER:
+                image_summary = brain.summarize_image(effective_image, question=prompt_text) or ""
+                if image_summary:
+                    vision_note = image_summary
+            routed_task = (
+                self._route_tool_task(group_id, sender, text, image_summary=image_summary)
+                if not image_question or image_summary
+                else ""
+            )
             if routed_task:
                 ack = random.choice(DISPATCH_ACKS)
                 logger.info(
@@ -2175,18 +2302,6 @@ class DaFeiYuBotCore:
         self._unanswered_count[group_id] = 0
         heartflow.drain(group_id, amount=25.0)
 
-        # 5. 如果这条是纯文本触发，从本群 SQLite 近期历史图片中智能关联（支持跨人问图、序号问图、引用图片、连续追问）
-        effective_image = image_path
-        image_sender = sender if effective_image is not None else ""
-        if effective_image is None and allow_image_lookup and not interest_angle:
-            effective_image, image_sender = self._pick_referenced_image(
-                group_id=group_id,
-                sender=sender,
-                text=text,
-                now=now,
-                quoted_sender=quoted_sender,
-            )
-
         # 6. 调用 DeepSeek 多模态大脑（L3 会话层：默认注入整层历史，让参考话语尽可能多）
         status = pet_engine.get_status()
         user_aff = pet_engine.get_user_affinity(group_id, sender)
@@ -2199,8 +2314,6 @@ class DaFeiYuBotCore:
         if history_strip:
             strip_set = {s.strip() for s in history_strip if s and s.strip()}
             recent = [m for m in recent if (m.get("content") or "").strip() not in strip_set]
-        prompt_text = self._strip_trigger(text)
-
         brain_reply = brain.reply(
             sender=sender,
             text=prompt_text,

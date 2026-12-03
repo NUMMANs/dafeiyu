@@ -26,6 +26,8 @@ DATA_FILE = DATA_DIR / "l3_inject.json"
 MAX_ENTRIES = 40
 NOTE_MAX_CHARS = 200
 FILE_EXCERPT_CHARS = 3000
+_WEB_NOTE_PREFIXES = ("网页正文摘录（外部资料", "网页摘要（外部资料）", "刚后台读过的一个链接：")
+_WEB_REFERENCE = re.compile(r"https?://|链接|网页|文章|公众号|专栏|帖子|原文|[这那]篇", re.I)
 _FILE_REFERENCES = re.compile(
     r"(?<![a-z0-9])(?:pdf|word|excel|xlsx|docx|pptx|csv)(?![a-z0-9])"
     r"|文档|文件|附件|表格|幻灯片|刚才那份|刚发那份",
@@ -139,8 +141,12 @@ def record_notes(
     return len(cleaned)
 
 
-def load_notes(group_id: str, limit: int = 5) -> list[str]:
-    """取这个群还没过期的注入内容，按写入顺序返回。"""
+def is_web_note(text: str) -> bool:
+    return text.startswith(_WEB_NOTE_PREFIXES)
+
+
+def load_notes(group_id: str, limit: int = 5, *, query: str = "") -> list[str]:
+    """取本群未过期的注文。只有聊到网页时才加入网页资料。"""
     if limit <= 0:
         return []
     now = time.time()
@@ -153,7 +159,7 @@ def load_notes(group_id: str, limit: int = 5) -> list[str]:
         if float(entry.get("expire_ts") or 0) <= now:
             continue
         text = clean_note(entry.get("text"))
-        if text:
+        if text and (not is_web_note(text) or _WEB_REFERENCE.search(query)):
             out.append(text)
     return out[-limit:]
 

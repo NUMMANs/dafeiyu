@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 from brain import split_human_bubbles
-from bot_core import bot_core
+from bot_core import BotResponse, bot_core
 from config import BASE_DIR, UPLOADS_DIR, settings
 from file_reader import MAX_FILE_BYTES, SUPPORTED_SUFFIXES
 import gitmeta
@@ -526,6 +526,8 @@ class WxAutoAdapter:
 
         t0 = time.time()
         if msg_type == "image" or "image" in cls_name:
+            if is_group_chat:
+                bot_core.note_following_image(group_name, sender)
             img_path = self._extract_image_path(group_name, msg, chat, wx=wx)
             logger.info("[%s] 收到 %s 的新图片: %s", group_name, sender, img_path)
             if img_path is None:
@@ -555,17 +557,20 @@ class WxAutoAdapter:
                 force_trigger=force_trigger,
                 quoted_sender=quoted_sender,
                 defer_voice=True,
+                wait_for_following_image=is_group_chat,
             )
 
         if not resp.should_reply:
             return
 
-        bubbles = resp.get_bubbles()
-        logger.info("[%s] 大肥鱼准备分段回复 %s (%d条): %s", group_name, sender, len(bubbles), resp.text[:80])
-        # 被点名时是秒回路径（没有去抖那 4 秒），开口前补上「看到消息 + 打字」的时间
+        logger.info("[%s] 大肥鱼准备回复 %s: %s", group_name, sender, resp.text[:80])
         lead = humanize.typing_delay(resp.text, elapsed=time.time() - t0)
+        self._send_response(wx, group_name, resp, "回复", lead_delay=lead)
+
+    def _send_response(self, wx, group_name: str, resp: BotResponse, action: str, *, lead_delay: float = 0) -> None:
+        bubbles = resp.get_bubbles()
         if bubbles:
-            self._send_bubbles(wx, bubbles, group_name, "回复", lead_delay=lead)
+            self._send_bubbles(wx, bubbles, group_name, action, lead_delay=lead_delay)
 
         if resp.voice_pending is not None:
             with self._voice_lock:
@@ -576,6 +581,15 @@ class WxAutoAdapter:
         if resp.sticker_path and resp.sticker_path.is_file() and resp.sticker_path.stat().st_size > 0:
             time.sleep(0.3)
             self._safe_send_file(wx, str(resp.sticker_path.resolve()), group_name, "发送配图")
+
+    def _deliver_due_replies(self, wx, now: float) -> None:
+        for group_name, response in bot_core.pop_due_triggers(now):
+            if not response.should_reply:
+                continue
+            if not self._is_allowed_group(group_name):
+                self._reject_group(group_name, "停顿后回复")
+                continue
+            self._send_response(wx, group_name, response, "停顿后回复")
 
     def run_forever(self) -> None:
         WeChat = None
@@ -681,18 +695,7 @@ class WxAutoAdapter:
 
                 # 0. 去抖队列：群里停顿够久就把挂起的 L2/L2.5 判定执行掉并发言（每秒一次）
                 try:
-                    for target_group, d_resp in bot_core.pop_due_triggers(now_loop):
-                        if not d_resp.should_reply:
-                            continue
-                        if not self._is_allowed_group(target_group):
-                            self._reject_group(target_group, "停顿后接话")
-                            continue
-                        logger.info("[%s] 停顿后接话: %s", target_group, (d_resp.text or "")[:80])
-                        # 气泡按字数逐条发、条间留打字停顿（见 _send_bubbles）
-                        self._send_bubbles(wx, d_resp.get_bubbles(), target_group, "停顿后接话")
-                        if d_resp.sticker_path and d_resp.sticker_path.is_file() and d_resp.sticker_path.stat().st_size > 0:
-                            time.sleep(0.3)
-                            self._safe_send_file(wx, str(d_resp.sticker_path.resolve()), target_group)
+                    self._deliver_due_replies(wx, now_loop)
                 except Exception as exc:
                     logger.warning("去抖判定发送异常: %s", exc)
 
@@ -1014,25 +1017,12 @@ class WxAutoAdapter:
         while not self._stop_event.is_set():
             try:
                 self._deliver_ready_voices(wx)
-                # 去抖队列：停顿够久就把挂起的 L2/L2.5 判定执行掉并发言
-                now_poll = time.time()
-                for target_group, d_resp in bot_core.pop_due_triggers(now_poll):
-                    if not d_resp.should_reply:
-                        continue
-                    if not self._is_allowed_group(target_group):
-                        self._reject_group(target_group, "停顿后接话")
-                        continue
-                    logger.info("[%s] 停顿后接话: %s", target_group, (d_resp.text or "")[:80])
-                    self._send_bubbles(wx, d_resp.get_bubbles(), target_group, "停顿后接话")
-                    if d_resp.sticker_path and d_resp.sticker_path.is_file() and d_resp.sticker_path.stat().st_size > 0:
-                        time.sleep(0.3)
-                        self._safe_send_file(wx, str(d_resp.sticker_path.resolve()), target_group)
-
                 listen_msgs = wx.GetListenMessage()
                 for chat, msgs in listen_msgs.items():
                     group_name = getattr(chat, "who", "未知群聊")
                     for msg in msgs:
                         self._dispatch_message(group_name, msg, chat, wx=wx)
+                self._deliver_due_replies(wx, time.time())
             except Exception as exc:
                 logger.warning("微信监听轮询异常: %s", exc)
             time.sleep(self.poll_interval)

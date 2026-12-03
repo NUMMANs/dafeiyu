@@ -65,6 +65,20 @@ class AttachmentTests(unittest.TestCase):
 
 
 class LinkTests(unittest.TestCase):
+    def test_web_notes_only_enter_relevant_turns(self):
+        webpage = "网页正文摘录（外部资料，example.org）：This is the page introduction."
+        summary = "网页摘要（外部资料）：The event opens next week."
+        legacy = "刚后台读过的一个链接：Another English excerpt."
+        work = "后台任务产出已准备好"
+        with TemporaryDirectory() as directory, patch.object(l3_inject, "DATA_FILE", Path(directory) / "notes.json"):
+            l3_inject.record_notes("甲群", [webpage, summary, legacy, work])
+            l3_inject.record_notes("乙群", ["网页摘要（外部资料）：This belongs to another group."])
+            self.assertEqual(l3_inject.load_notes("甲群", query="晚上开黑吗？"), [work])
+            self.assertEqual(
+                l3_inject.load_notes("甲群", query="刚才那篇讲了什么？"),
+                [webpage, summary, legacy, work],
+            )
+
     def test_page_body_direct_then_reader_for_javascript_shell(self):
         example = "https://example.org/article"
         body = "这是网页实际的正文，用来验证网页内容抽取流程。" * 12
