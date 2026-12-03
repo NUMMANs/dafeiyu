@@ -2339,6 +2339,12 @@ class DaFeiYuBotCore:
                 brain_reply.vision_summary,
             )
 
+        # 6.4 空回复闸门：出口把整轮气泡都撤了（思考链/生活线原文），就当这轮不说话，
+        # 不要往历史里塞一条空消息，也不要把空文本交给发送层（2026-12-03 11:03 那次漏思考链）。
+        if not brain_reply.bubbles and not (brain_reply.text or "").strip():
+            logger.info("🧹 这轮没有一条能发的话，安静过去（不记账、不入库）")
+            return BotResponse(should_reply=False, mood=brain_reply.mood or "sleepy", status=status)
+
         # 6.5 复读闸门：同一句话半小时内说过就别再说一遍
         # （2026-11-27 复盘：同一句「咸蛋黄冰淇淋」连发 4 遍）。放在记账之前，
         # 免得「没说出口的话」也被算成一次发言、把 120 秒粘性窗口顶起来。

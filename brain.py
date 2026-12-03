@@ -579,13 +579,79 @@ def limit_emoji(bubbles: list[str], cap: int) -> tuple[list[str], int]:
     return (cleaned or bubbles[:1]), removed
 
 
+# ---------------------------------------------------------------- 出口防漏（思考链 / 脚手架）
+# 2026-12-03 11:03 事故：deepseek-flash 把思考链直接吐进了正文，用 `||` 切成 5 条英文计划
+# （「Figuring out what to eat in # 2026-12-03」「I need to reply to …」「Keep it short …」），
+# 40/336/27/23/409 字，全部发进群里，群友 11:05 当场问「肥鱼变上海人了 中英混着来」。
+# 11:04 又有一条把内部脚手架 `[我的后台任务·这活是我自己干的，不是群友干的]` 原样贴了出去。
+# 这里只在**出口**做一件事：明显不是给人看的话不发——宁可少一条气泡，也不让群里看见草稿。
+_LEAK_TELLS = (
+    "i need to", "i should", "let me ", "keep it short", "figuring out",
+    "no image needed", "mood:", "i can mention", "actually i must",
+    "that's about", "let me write", "i'll write", "output only",
+    "the user wants", "respond as", "i must use",
+)
+_TASK_MARK_RE = re.compile(r"^\s*\[我的后台任务[^\]]*\]\s*")
+
+
+def _looks_like_reasoning(bubble: str) -> bool:
+    """这条像不像模型的思考链（而不是群里会说的话）。
+
+    判据宁可窄一点：中文为主的一律放过（她本来就爱中英混着说）；
+    只有「几乎没汉字 + 命中计划口吻」或「一个汉字都没有且 8 个以上英文词」才算。
+    """
+    body = (bubble or "").strip()
+    if not body:
+        return False
+    letters = sum(1 for ch in body if ch.isascii() and ch.isalpha())
+    cjk = sum(1 for ch in body if "\u4e00" <= ch <= "\u9fff")
+    if cjk >= 6 and cjk * 2 >= letters:
+        return False
+    low = body.lower()
+    if any(tell in low for tell in _LEAK_TELLS):
+        return True
+    # 整条没有一个汉字、又有一串英文词：群聊里顶多蹦两三个专有名词
+    return cjk == 0 and len(re.findall(r"[A-Za-z]{2,}", body)) >= 8
+
+
+def drop_leaks(bubbles: list[str]) -> list[str]:
+    """把思考链和内部脚手架从出口剥掉。返回还能发的气泡（可能为空 = 这轮不说话）。"""
+    out: list[str] = []
+    dropped: list[str] = []
+    for bubble in bubbles or []:
+        body = bubble
+        if _TASK_MARK_RE.match(body):
+            rest = _TASK_MARK_RE.sub("", body).strip()
+            # 标记本身绝不能进群；后面若还是「查看…是否…」这种任务原话，一并撤掉
+            if rest and re.search(r"[我咱]", rest[:20]):
+                body = rest
+            else:
+                dropped.append(body)
+                continue
+        if _looks_like_reasoning(body):
+            dropped.append(body)
+            continue
+        out.append(body)
+    if dropped:
+        logger.warning(
+            "🧹 拦掉 %d 条不像人话的气泡（思考链/后台任务标记），这轮不发它们: %s",
+            len(dropped), " ¦ ".join(d[:24] for d in dropped),
+        )
+    return out
+
+
 def finalize_bubbles(text: str, mood: str, has_image: bool = False) -> list[str]:
-    """切气泡 + 微信自带表情的限额。所有「真要发出去」的文本都走这里。
+    """切气泡 + 出口防漏 + 微信自带表情的限额。所有「真要发出去」的文本都走这里。
 
     2026-11-30 起只做限额，不再自动补表情（用户要求去掉）。mood / has_image
     两个参数留着是为了不改调用方签名，目前不参与这里的逻辑。
     """
     bubbles = split_human_bubbles(text)
+    if not bubbles:
+        return bubbles
+    # 思考链/脚手架在这一步就掐掉：11-03 那次是 _deecho_life 只撤掉第一条中文气泡，
+    # 后面 5 条英文计划原样漏出去——必须先在这里过一遍，再交给生活线改写。
+    bubbles = drop_leaks(bubbles)
     if not bubbles:
         return bubbles
     cap = tuning.get_int("EMOJI_MAX_PER_REPLY", 2)
