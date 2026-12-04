@@ -8,7 +8,7 @@
    同时 commit+push。谁先拿到锁谁改，另一个等待。
 2. 改动面检查：黑名单（.env / watchdog.py / main.py / self_ops.py / DB / state）
    一律拒绝；未跟踪的新文件默认拒绝；改过的 .py 必须能 py_compile；
-   人格模板改了必须能通过 build_card 的 6000 字上限；tuning.json 的每个键
+   人格模板改了必须能通过 build_card 的字数上限（CHAR_LIMIT，现 7000）；tuning.json 的每个键
    必须在 tuning.BOUNDS 内、且单晚变动不超过 tuning.STEP_LIMITS。
 3. 安全提交：只 add 明确列出的白名单文件，commit 后立刻 push。
    本项目 AUTO_GIT_UPDATE 每 60 秒会 `git stash push` + `git pull --ff-only`，
@@ -214,7 +214,7 @@ def _allowed(path: str) -> tuple[bool, str]:
 
 
 def _verify_persona() -> list[str]:
-    """人格模板改了必须还能编译成 ≤6000 字的卡，否则机器人每轮 reply 都会抛异常。"""
+    """人格模板改了必须还能编译成 ≤CHAR_LIMIT（现 7000）字的卡，否则机器人每轮 reply 都会抛异常。"""
     try:
         from roles import build_card as card_mod
         card_mod.build_card()

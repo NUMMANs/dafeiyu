@@ -702,7 +702,7 @@ def apply_interest_zone(add: list[str], drop: list[str], day: date) -> tuple[lis
     - 钉住的条目（build_card.INTEREST_PINNED，目前是「吐槽」）任何情况下都不删 ——
       用户明确要求「喜欢吐槽」写进兴趣区，删了 L2.5 就退化成只看话题热不热；
     - 总数超过 12 条时，从列表尾部（越靠后越旧）丢，钉住的除外；
-    - 改完必须过 build_card 的 6000 字上限，过不了就整段回滚。
+    - 改完必须过 build_card 的字数上限（CHAR_LIMIT，现 7000），过不了就整段回滚。
     """
     path = card_mod.PERSONA_PATH
     if not path.is_file():
@@ -765,7 +765,7 @@ def apply_interest_zone(add: list[str], drop: list[str], day: date) -> tuple[lis
     try:
         card_mod.build_card()
     except Exception:
-        # 超 6000 字上限之类：人格卡是命根子，宁可这次不调也不能留半截
+        # 超字数上限（现 7000）之类：人格卡是命根子，宁可这次不调也不能留半截
         card_mod._atomic_write_text(path, original)
         try:
             card_mod.build_card()

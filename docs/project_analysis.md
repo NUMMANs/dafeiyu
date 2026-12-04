@@ -400,7 +400,7 @@ uvicorn.run(app, host=settings.WEB_HOST, port=settings.WEB_PORT)
 
 1. **OpenAI 客户端没有超时/重试策略**（`:409-423`）。SDK 默认超时很长，一旦 API 挂起，微信回调线程会被占住，后续消息全部排队；没有熔断/降级。
 2. **工具循环截断不安全**：`for tc in tool_calls[:3]` 只回填前 3 个工具结果，但 assistant 消息里包含全部 `tool_calls`；若模型一次返回 4 个以上，下一轮 API 可能因“tool_calls 缺少对应 tool 消息”报错（`:643-668`）。
-3. **`_build_system_prompt` 在 try 之外**（`:510` 在 `:598` 之前）。`load_card()` 内部 `build_card()` 在合并后超过 6000 字时会 `raise ValueError`（`roles/build_card.py:180-181`），异常会直接穿透 `reply()`，QQ 适配器的 `to_thread` 异常会关闭 WS，微信回调则只记日志、用户收不到回复。
+3. **`_build_system_prompt` 在 try 之外**（`:510` 在 `:598` 之前）。`load_card()` 内部 `build_card()` 在合并后超过 `CHAR_LIMIT`（现 7000）字时会 `raise ValueError`（`roles/build_card.py:180-181`），异常会直接穿透 `reply()`，QQ 适配器的 `to_thread` 异常会关闭 WS，微信回调则只记日志、用户收不到回复。
 4. **25 个工具 schema 每轮都带**，对简单闲聊是明显的 Token/延迟浪费；`tool_choice="auto"` 还可能诱发不必要的工具调用。
 5. **`used_search` 依赖 `locals()` 探测**（`:595`），可读性差且容易在重构后失效。
 6. **错误信息直出群聊**：把 `err_msg[:100]` 发给群友，可能泄露内部端点、Key 前缀、堆栈片段。

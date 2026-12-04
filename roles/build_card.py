@@ -24,7 +24,11 @@ EVOLUTIONS_PATH = DATA_DIR / "persona_evolutions.json"
 # 老版本的进化记录文件名（曾按人设分文件），仍兼容读取
 LEGACY_EVOLUTIONS_PATH = DATA_DIR / "persona_evolutions_dafeiyu.json"
 
-CHAR_LIMIT = 6000
+# 编译卡字数上限。2026-12-04 用户要求从 6000 放宽到 7000：
+# 此前余量只剩 150 字（5850/6000），evolution 再多一两条就整段回滚，
+# 进化记录反而存不进去。放开到 7000 后约余量 1150 字 ≈ 15 条进化。
+# 仍要有上限：这张卡每轮 reply 都整块进 prompt，无上限会一路吃掉上下文。
+CHAR_LIMIT = 7000
 EVOLVE_HEADER = "## 我的自我进化记录"
 MAX_EVOLVE_ITEMS = 15
 DAILY_EVOLVE_LIMIT = 2
