@@ -186,6 +186,9 @@ class BotResponse:
     status: PetStatus | None = None
     voice_pending: Future[tuple[Path | None, str]] | None = None
     voice_only: bool = False
+    # 适配器发送前还要装模作样「打一会儿字」的秒数。走停顿/去抖路径的回复不在
+    # 消息到达当下发送，适配器那一侧的耗时算不出来，由 bot_core 把该等的时间带过来。
+    lead_delay_hint: float = 0.0
 
     def get_bubbles(self) -> list[str]:
         if self.voice_only and (self.file_path is not None or self.voice_pending is not None):
@@ -331,6 +334,9 @@ class DaFeiYuBotCore:
         # L2/L2.5 去抖队列：群里连续发言时先挂起，等停顿够久再判定（适配器每秒 pop 一次）
         self._pending_trigger: dict[str, dict] = {}
         self._pending_lock = threading.Lock()
+        # 「开口前」短去抖：已判定要回、但先等一两秒，让同一口气的后续消息（尤其是图）
+        # 并进这一轮再生成。和 _pending_trigger 的区别：那个定「要不要回」，这个定「什么时候回」。
+        self._pending_replies: dict[str, dict] = {}
         self._pending_image_questions: dict[tuple[str, str], PendingImageQuestion] = {}
         self._last_hungry_bubble_ts: dict[str, float] = {}
         self._last_evening_bubble_date: dict[str, str] = {}
@@ -902,6 +908,168 @@ class DaFeiYuBotCore:
         with self._pending_lock:
             self._pending_trigger.pop(group_id, None)
 
+    # ------------------------------------------------------------------
+    # 开口前短去抖：已决定要回，先等这一口气说完
+    # ------------------------------------------------------------------
+
+    def _defer_reply(
+        self,
+        *,
+        group_id: str,
+        sender: str,
+        text: str,
+        now: float,
+        interest_angle: str = "",
+        image_path: Path | None = None,
+        image_only: bool = False,
+        vision_note: str = "",
+        defer_voice: bool = False,
+        allow_voice: bool = True,
+        voice_request: bool = False,
+    ) -> None:
+        """把「已经决定要回的这一轮」挂起 REPLY_SETTLE_SEC 秒再生成。
+
+        2026-12-03 18:42 现场：xxkk🥕 先 @「这个电脑多少钱 怎么样」，图 12 秒后才到，
+        她按「没图」答了一轮；图到了又按「纯图」答了一轮；接着「去网上搜一下」派活，
+        工具那边既没图也没上下文。三轮里每一轮都只看到半截信息，全部答偏。
+        判定层（要不要回）本来就有 TRIGGER_DEBOUNCE_SEC，缺的是「要回了，也再等一下」：
+        这口气里跟着来的文字并进同一句，跟着来的图直接挂到这一轮，一起看、一起答。
+        """
+        settle = max(0.0, settings.REPLY_SETTLE_SEC)
+        cutoff = max(settle, settings.REPLY_SETTLE_MAX_WAIT_SEC)
+        body = (text or "").strip()
+        with self._pending_lock:
+            item = self._pending_replies.get(group_id)
+            if item is None:
+                self._pending_replies[group_id] = {
+                    "group_id": group_id,
+                    "sender": sender,
+                    "lines": [{"sender": sender, "text": body}] if body else [],
+                    "interest_angle": interest_angle,
+                    "image_path": image_path,
+                    "image_only": bool(image_only),
+                    "vision_note": vision_note,
+                    "defer_voice": defer_voice,
+                    "allow_voice": allow_voice,
+                    "voice_request": bool(voice_request),
+                    "start": now,
+                    "due": now + settle,
+                    "cutoff": now + cutoff,
+                }
+                logger.debug("⏳ 开口前去抖 [%s] +%.1fs: %s", group_id, settle, body[:30])
+                return
+            self._merge_into_pending_locked(item, sender, body, image_path, vision_note, now, settle, cutoff)
+
+    @staticmethod
+    def _merge_into_pending_locked(
+        item: dict,
+        sender: str,
+        text: str,
+        image_path: Path | None,
+        vision_note: str,
+        now: float,
+        settle: float,
+        cutoff: float,
+    ) -> None:
+        body = (text or "").strip()
+        if body and body not in [x["text"] for x in item["lines"]]:
+            item["lines"].append({"sender": sender, "text": body})
+        if image_path is not None:
+            # 图直接挂到这一轮：等会儿生成时图文一起看，不再单独走「纯图要不要接」那条路
+            item["image_path"] = image_path
+            item["image_only"] = False
+            if vision_note:
+                item["vision_note"] = vision_note
+        item["due"] = min(now + settle, float(item["cutoff"]))
+
+    def _merge_into_pending_reply(
+        self,
+        group_id: str,
+        sender: str,
+        text: str,
+        image_path: Path | None,
+        now: float,
+        vision_note: str = "",
+    ) -> bool:
+        """这一轮还在等，把新到的消息并进去。返回 True = 已被吞掉，本轮不必再处理。"""
+        body = (text or "").strip()
+        if body.startswith("/"):
+            # 指令不并进闲聊：让它自己走，挂起的那轮立刻发车
+            with self._pending_lock:
+                item = self._pending_replies.get(group_id)
+                if item is not None:
+                    item["due"] = 0.0
+            return False
+        with self._pending_lock:
+            item = self._pending_replies.get(group_id)
+            if item is None:
+                return False
+            self._merge_into_pending_locked(
+                item, sender, body, image_path, vision_note, now,
+                max(0.0, settings.REPLY_SETTLE_SEC), float(item["cutoff"]),
+            )
+            merged = len(item["lines"])
+        logger.info(
+            "[%s] ⏳ 还在等开口，把 %s 的新消息并入这一轮（共 %d 段%s）",
+            group_id, sender, merged, "，含图片" if image_path is not None else "",
+        )
+        return True
+
+    def _flush_pending_replies(self, now: float) -> list[tuple[str, BotResponse]]:
+        """到点的挂起回复在这里真正生成（由适配器每秒调用 pop_due_triggers 触发）。"""
+        with self._pending_lock:
+            due = [
+                gid
+                for gid, item in self._pending_replies.items()
+                if now >= float(item.get("due") or 0.0) or now >= float(item.get("cutoff") or 0.0)
+            ]
+            items = [(gid, self._pending_replies.pop(gid)) for gid in due]
+
+        results: list[tuple[str, BotResponse]] = []
+        for gid, item in items:
+            lines = [x for x in item.get("lines") or [] if (x.get("text") or "").strip()]
+            senders = {x["sender"] for x in lines}
+            if len(senders) > 1:
+                text = "\n".join(f"[{x['sender']}]: {x['text']}" for x in lines)
+            else:
+                text = "\n".join(x["text"] for x in lines)
+            image_path = item.get("image_path")
+            if not text and image_path is None:
+                continue
+            try:
+                resp = self._compose_reply(
+                    group_id=gid,
+                    sender=item.get("sender") or "",
+                    text=text,
+                    quoted_sender="",
+                    now=now,
+                    interest_angle=item.get("interest_angle") or "",
+                    image_path=image_path,
+                    image_only=bool(item.get("image_only")) and image_path is not None,
+                    vision_note=item.get("vision_note") or "",
+                )
+            except Exception:
+                logger.exception("[%s] 去抖后的回复生成失败", gid)
+                continue
+            if (
+                item.get("allow_voice", True)
+                and item.get("voice_request")
+                and resp.should_reply
+                and resp.text
+            ):
+                resp.add_voice(deferred=bool(item.get("defer_voice")))
+            try:
+                import humanize
+
+                resp.lead_delay_hint = humanize.typing_delay(
+                    resp.text or "", elapsed=max(0.0, now - float(item.get("start") or now))
+                )
+            except Exception:  # noqa: BLE001 - 算不出来就不装这个停顿
+                resp.lead_delay_hint = 0.0
+            results.append((gid, resp))
+        return results
+
+
     @staticmethod
     def _compose_burst(burst: list[dict], primary: str = "last") -> tuple[str, str, bool]:
         """
@@ -1045,6 +1213,8 @@ class DaFeiYuBotCore:
                 logger.warning("去抖回复生成异常 [%s]: %s", gid, exc)
                 continue
             results.append((gid, resp))
+        # 开口前短去抖里到点的那几轮，在这里一起生成发出去
+        results.extend(self._flush_pending_replies(now))
         return results
 
     def _handle_command(
@@ -1771,6 +1941,14 @@ class DaFeiYuBotCore:
                 image_path=str(image_path) if image_path else None,
             )
 
+        # 1.5 还在等她开口（开口前短去抖）：这条直接并进上一轮，一起看一起答。
+        #     图片也算——否则「@ 问一句 + 隔两秒发图」会被拆成两轮：先按没图答一遍，
+        #     再按纯图答一遍（2026-12-03 18:42 就是这个走向）。
+        if settings.ENABLE_REPLY_SETTLE and self._merge_into_pending_reply(
+            group_id, sender, clean_text, image_path, now
+        ):
+            return BotResponse(should_reply=False)
+
         # 2. 如果是图片消息，记录缓存、偷小梗图；不主动回复时也在后台静默生成图片摘要写入历史
         image_only_wake = False
         vision_note = ""
@@ -1896,6 +2074,29 @@ class DaFeiYuBotCore:
 
         # 已经决定正式回复，作废本群可能还挂着的判定，避免二次发言
         self._cancel_pending(group_id)
+
+        # 开口前短去抖：先等这一口气说完（REPLY_SETTLE_SEC），期间新到的文字并进同一句、
+        # 新到的图挂到这一轮。由 pop_due_triggers 到点发车，发送时补回打字停顿。
+        # 引用我的消息是零成本强信号，不在这里等。
+        if settings.ENABLE_REPLY_SETTLE and not quoted_sender:
+            self._defer_reply(
+                group_id=group_id,
+                sender=sender,
+                text=clean_text,
+                now=now,
+                interest_angle=interest_angle,
+                image_path=image_path,
+                image_only=image_only_wake,
+                vision_note=vision_note,
+                defer_voice=defer_voice,
+                allow_voice=allow_voice,
+                voice_request=bool(voice_tts.VOICE_REQUEST.search(clean_text))
+                and (
+                    force_trigger
+                    or any(f"@{name}".lower() in clean_text.lower() for name in self._name_prefixes())
+                ),
+            )
+            return BotResponse(should_reply=False)
 
         response = self._compose_reply(
             group_id=group_id,
@@ -2118,7 +2319,8 @@ class DaFeiYuBotCore:
             logger.info("[%s] 后台已有任务在跑，这句不再派活", group_id)
             return ""
 
-        recent = pet_engine.get_recent_history(group_id, limit=6)
+        # 10 条而不是 6 条：判定器要靠上下文把「这个」「那台」补成实体（见 brain.judge_tool_need）
+        recent = pet_engine.get_recent_history(group_id, limit=10)
         try:
             decision = brain.judge_tool_need(sender, body, recent, image_summary=image_summary)
         except Exception as exc:
@@ -2129,6 +2331,39 @@ class DaFeiYuBotCore:
         if not decision.get("need"):
             return ""
         return self._dispatch_work_job(group_id, sender, str(decision.get("task") or ""), image_summary=image_summary)
+
+    def _job_group_context(self, group_id: str) -> tuple[str, list[str]]:
+        """给后台工具带一份「这句话到底在说什么」。
+
+        2026-12-03 18:43 现场：群友 @ 一句「去网上搜一下」，派活只把这句话交过去，
+        工具既看不到那张配置截图、也不知道「这个」指什么，只能回
+        「工作区里没有那张截图，我看不到群聊里的图片」。
+        所以派活时补两样：最近一段群聊（谁说了什么、她刚答了什么）+ 近 15 分钟的图。
+        """
+        lines: list[str] = []
+        try:
+            for m in pet_engine.get_recent_history(group_id, limit=12):
+                who = settings.BOT_NAME if m.get("role") == "assistant" else (m.get("sender") or "群友")
+                content = " ".join((m.get("content") or "").split())
+                if not content and m.get("image_path"):
+                    content = "[发了一张图片]"
+                if not content:
+                    continue
+                lines.append(f"{who}：{content[:120]}")
+        except Exception as exc:  # noqa: BLE001 - 拿不到上下文照样派活
+            logger.warning("[%s] 组装派活上下文失败: %s", group_id, exc)
+        images: list[str] = []
+        now = time.time()
+        try:
+            for item in pet_engine.get_recent_images(group_id, limit=4):
+                if now - float(item.get("created_ts") or 0.0) > 900:
+                    continue
+                path = str(item.get("image_path") or "").strip()
+                if path and Path(path).is_file():
+                    images.append(path)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[%s] 取派活参考图失败: %s", group_id, exc)
+        return "\n".join(lines[-12:]), images
 
     def _dispatch_work_job(self, group_id: str, sender: str, task: str, *, image_summary: str = "") -> str:
         """真正派一单「干活」任务，供两条判定路径共用。"""
@@ -2142,7 +2377,15 @@ class DaFeiYuBotCore:
                 task[:80],
             )
             return ""
-        ok, payload = submit_dsh_job(group_id=group_id, sender=sender, task=task, image_summary=image_summary)
+        group_context, ref_images = self._job_group_context(group_id)
+        ok, payload = submit_dsh_job(
+            group_id=group_id,
+            sender=sender,
+            task=task,
+            image_summary=image_summary,
+            group_context=group_context,
+            ref_images=ref_images,
+        )
         if not ok:
             logger.warning("[%s] 派活给执行助手失败: %s", group_id, payload)
             return ""
@@ -2154,7 +2397,14 @@ class DaFeiYuBotCore:
             "since": time.time(),
             "deadline": time.time() + settings.DSH_TIMEOUT_SEC + 60,
         }
-        logger.info("🧰 已派活给执行助手 [%s] job=%s 任务=%s", group_id, job_id, task[:80])
+        logger.info(
+            "🧰 已派活给执行助手 [%s] job=%s 上下文 %d 字 / 参考图 %d 张 任务=%s",
+            group_id,
+            job_id,
+            len(group_context),
+            len(ref_images),
+            task[:80],
+        )
         return task
 
     def report_job_result(self, group_id: str, done: dict) -> BotResponse | None:

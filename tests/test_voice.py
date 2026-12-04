@@ -69,6 +69,7 @@ class VoiceSynthesisTests(unittest.TestCase):
 
         answer = BotResponse(should_reply=True, text="亚索又来滑了", bubbles=["亚索又来滑了"])
         with (
+            patch("bot_core.settings.ENABLE_REPLY_SETTLE", False),
             patch.object(bot_core, "_compose_reply", return_value=answer),
             patch.object(voice_tts, "synthesize_speech", return_value=(audio, "成功")) as synth,
         ):

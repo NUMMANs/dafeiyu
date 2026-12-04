@@ -589,7 +589,12 @@ class WxAutoAdapter:
             if not self._is_allowed_group(group_name):
                 self._reject_group(group_name, "停顿后回复")
                 continue
-            self._send_response(wx, group_name, response, "停顿后回复")
+            # 停顿后回复不是「消息一到就发」，适配器这边的耗时算不出来，
+            # 由 bot_core 把该装的那点「打字时间」带过来（去抖路径会给）。
+            self._send_response(
+                wx, group_name, response, "停顿后回复",
+                lead_delay=float(getattr(response, "lead_delay_hint", 0.0) or 0.0),
+            )
 
     def run_forever(self) -> None:
         WeChat = None

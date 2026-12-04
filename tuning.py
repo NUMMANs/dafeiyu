@@ -71,6 +71,12 @@ BOUNDS: dict[str, tuple[float, float]] = {
     "TRIGGER_BURST_MAX_ITEMS": (2, 10),
     # 智谱看图成功后写进历史的描述字数；太短丢细节，太长会把 L3 历史撑肥。
     "VISION_SUMMARY_CHARS": (80, 400),
+    # 图片摘要（写进历史 + 交给后台工具）的字数上限。
+    # 2026-12-03 18:42 现场：xxkk🥕 发了系统详情截图，识图只回 23 字
+    # 「系统详情截图，显示电脑型号、配置等信息。」——型号/CPU/显卡/内存一个没抄，
+    # 她只能凭这一句编「够我打十把」，派活去搜价的工具也看不到任何可搜的关键词。
+    # 摘要类文字给到 400 字，截图/表格/配置单才有机会把原样数字带下来。
+    "IMAGE_CAPTION_CHARS": (120, 800),
     # 生活线冒泡节流：群里安静多少分钟 / 两次间隔（已移除冷场搜零食）
     "TOPIC_SHARE_SILENCE_MIN": (30, 360),
     "TOPIC_SHARE_COOLDOWN_MIN": (20, 480),
@@ -128,7 +134,7 @@ BOUNDS: dict[str, tuple[float, float]] = {
 GROUPS: dict[str, tuple[str, ...]] = {
     "sense": (
         "IMAGE_REPLY_PROB", "PROACTIVE_ENERGY_MIN", "TRIGGER_DEBOUNCE_SEC",
-        "TRIGGER_BURST_MAX_ITEMS", "VISION_SUMMARY_CHARS",
+        "TRIGGER_BURST_MAX_ITEMS", "VISION_SUMMARY_CHARS", "IMAGE_CAPTION_CHARS",
         "TOPIC_SHARE_SILENCE_MIN", "TOPIC_SHARE_COOLDOWN_MIN",
         "LIFE_SHARE_PROB", "LIFE_MAX_CHARS",
         "BUBBLE_MAX_CHARS", "BUBBLE_MAX_COUNT",
@@ -162,6 +168,7 @@ STEP_LIMITS: dict[str, float] = {
     "TRIGGER_DEBOUNCE_SEC": 1.0,
     "TRIGGER_BURST_MAX_ITEMS": 1,
     "VISION_SUMMARY_CHARS": 60,
+    "IMAGE_CAPTION_CHARS": 120,
     "TOPIC_SHARE_SILENCE_MIN": 30,
     "TOPIC_SHARE_COOLDOWN_MIN": 30,
     "LIFE_SHARE_PROB": 0.2,

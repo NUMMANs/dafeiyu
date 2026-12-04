@@ -96,6 +96,15 @@ class PetStatus:
         }
 
 
+def _caption_cap() -> int:
+    """图片摘要落库上限；与 brain.IMAGE_CAPTION_CHARS 同一口径，夜间可热调。"""
+    try:
+        import tuning
+        return tuning.get_int("IMAGE_CAPTION_CHARS", 400)
+    except Exception:  # noqa: BLE001 - 拿不到配置就退回默认
+        return 400
+
+
 class PetEngine:
     """大肥鱼养成数值与群友记忆引擎（SQLite 持久化）"""
 
@@ -513,7 +522,9 @@ class PetEngine:
     def update_history_content_by_image(self, group_id: str, image_path: str, caption: str) -> None:
         # 视觉模型偶尔会把 <think> 思考草稿当正文返回，这里必须洗掉再落库，
         # 否则这段话会作为一条「群友消息」永久留在历史里，每轮都喂给模型
-        clean_cap = scrub_think(caption)[:220]
+        # 上限跟 brain 的图片摘要口径对齐（默认 400）：2026-12-03 那张配置截图
+        # 只存下 23 字，型号/显卡一个没留，她后面两轮全靠猜。
+        clean_cap = scrub_think(caption)[: _caption_cap()]
         clean_path = (image_path or "").strip()
         if not clean_path:
             return

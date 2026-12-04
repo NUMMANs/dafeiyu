@@ -27,6 +27,8 @@ class ImageTurnTests(unittest.TestCase):
             GROUP_AT_ONLY=True,
             TOOL_LINK_ENABLED=False,
             ENABLE_TOOL_ROUTER=True,
+            # 这些用例钉的是「图文配对」本身，关掉开口前去抖才能同步断言
+            ENABLE_REPLY_SETTLE=False,
         ))
         self.clock = self.enterContext(patch.object(core_module.time, "time", return_value=1000))
         self.enterContext(patch.object(core_module.sticker_manager, "maybe_steal_meme"))

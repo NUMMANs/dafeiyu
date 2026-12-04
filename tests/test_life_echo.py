@@ -120,6 +120,14 @@ class DeechoTests(unittest.TestCase):
         out, _client = self._run([""], [ECHO])
         self.assertEqual(out, [])
 
+    def test_echo_with_useful_head_keeps_the_head(self):
+        # 改写失败也别整条扔：前半句是她自己的话，只剪掉抄来的那段
+        bubble = f"烧鹅饭听着就香 我还没定，{DETAIL}"
+        out, _client = self._run([""], [bubble])
+        self.assertEqual(len(out), 1)
+        self.assertIn("烧鹅饭听着就香", out[0])
+        self.assertNotIn("冷水下锅", out[0])
+
     def test_clean_bubbles_cost_no_extra_call(self):
         out, client = self._run(["不该被调用"], ["我也在纠结玩什么", "原神吧"])
         self.assertEqual(out, ["我也在纠结玩什么", "原神吧"])

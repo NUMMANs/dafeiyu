@@ -134,6 +134,16 @@ class Settings:
     # 群里一直不停顿时的最大等待：从第一句挂起算起超过这个秒数就强制判定，防止永远排不上
     TRIGGER_DEBOUNCE_MAX_WAIT_SEC: float = float(os.getenv("TRIGGER_DEBOUNCE_MAX_WAIT_SEC", "12"))
 
+    # 「开口前」的短去抖：判定通过后不立刻生成，先等这么一小会儿。
+    # 2026-12-03 18:42 现场：xxkk🥕 先 @ 问「这个电脑多少钱 怎么样」，12 秒后图才传过来，
+    # 她按「没图」答了第一轮，图到了又按「纯图」答了第二轮，最后派活去搜时又只有一句 @——
+    # 三轮都只看到半截信息。判定（要不要接）已经在 TRIGGER_DEBOUNCE_SEC 上，这里只管
+    # 「接了之后，等这口气说完再开口」：期间新到的文字并进同一句，新到的图直接挂到这一轮。
+    ENABLE_REPLY_SETTLE: bool = _parse_bool(os.getenv("ENABLE_REPLY_SETTLE"), True)
+    REPLY_SETTLE_SEC: float = float(os.getenv("REPLY_SETTLE_SEC", "1.2"))
+    # 群里一直有人说话时的封顶：等太久会显得她反应慢，超过就直接答
+    REPLY_SETTLE_MAX_WAIT_SEC: float = float(os.getenv("REPLY_SETTLE_MAX_WAIT_SEC", "3.0"))
+
     # L2.5 冷场重开话题的「兴趣判定」（有人隔了很久重新开口时，先看她对这话题有没有兴趣）。
     # 2026-11-27 由「吐槽判定」改名而来：原来只问「有没有槽点」，她只会接离谱那一类；
     # 现在判定依据是她人格卡里的「兴趣区」，接的是自己真正关心的事。

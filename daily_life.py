@@ -766,6 +766,37 @@ def verbatim_source(text: str, min_chars: int = _ECHO_MIN_CHARS) -> str:
     return ""
 
 
+def strip_verbatim(text: str, min_chars: int = _ECHO_MIN_CHARS) -> str:
+    """把照抄进来的那段原文从这句话里剪掉，剩下的还给她自己说。返回 "" 表示没救了。
+
+    改写（brain._rewrite_life_echo）失败时的退路：整条撤掉太浪费——
+    2026-12-03 11:03 那条前半句「烧鹅饭听着就香」本来就是她该说的话，
+    被撤掉是因为尾巴抄了备忘录。剪掉抄来的那截、剩下的还算一句人话就留着。
+    """
+    source = verbatim_source(text)
+    if not source:
+        return ""
+    sm = SequenceMatcher(None, text, source, autojunk=False)
+    blocks = [b for b in sm.get_matching_blocks() if b.size >= 4]
+    if sum(b.size for b in blocks) < min_chars:
+        return ""
+    # 只处理「抄在后面」的情况：抄的那截必须一直到句尾。抄在中间的话，
+    # 剪完会剩下两截硬拼在一起（「烧鹅饭…然后起来就这点了」），不如不发。
+    tail_end = len(text.rstrip(" ，。、；：,.;:-~～"))
+    if blocks[-1].a + blocks[-1].size < tail_end - 1:
+        return ""
+    keep: list[str] = []
+    pos = 0
+    for b in blocks:
+        keep.append(text[pos : b.a])
+        pos = b.a + b.size
+    keep.append(text[pos:])
+    rest = re.sub(r"\s{2,}", " ", "".join(keep)).strip(" ，。、；：,.;:-~～")
+    # 剩下的得是句能自己站住的话：太短就多半只是个残句（「下锅捞出来全破了」），
+    # 发出去又会被问「咋还有半句话」，不如不发。
+    return rest if len(_squash(rest)) >= 10 else ""
+
+
 def context_line(max_items: int = 3) -> str:
     """给正常回复用的「你今天」块：让别人问起「在干嘛」时她前后对得上。
 
