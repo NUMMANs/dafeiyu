@@ -706,12 +706,25 @@ class DaFeiYuBotCore:
         metrics.record("l2", group_id, verdict)
         return verdict
 
+    # 约局喊话天生很短：「有无lol」「上号不」「几黑」「来不来」。按「至少 6 个字」一刀切，
+    # 它们会和「在吗」「哈哈哈」一起被当没话题量挡掉——可这恰好是她兴趣区第一条
+    # （「约局喊上号、问今晚玩什么」）。2026-12-04 22:19 Caigou「有无lol」只有 5 个字，
+    # 门都没进，她自己一句没接，群里就此开了 LoL 局。只放行带明确约局词的短句。
+    _SHORT_CALL_RE = re.compile(
+        r"(开黑|上号|几黑|来不来|来不|有人(吗|么|不)|谁(玩|来|上)|打两把|冲不冲|一起玩|缺人|队伍缺|"
+        r"有无\s*(lol|英雄联盟|王者|瓦|cs|dota)|lol\s*(有无|来|走|吗)|上号吗|"
+        r"今晚(怎么说|咋说|几点|有局|有人)|几点(开|上|打)|几个人|咋说)",
+        re.I,
+    )
+
     @staticmethod
     def _topic_probe_ok(text: str) -> bool:
         """一句话够不够格当「话题锚点」：非指令、非原始 XML、有基本话题量。"""
         body = (text or "").strip()
         if len(body) < 6:
-            return False  # 「在吗」「哈哈哈」这种没有话题量
+            # 「在吗」「哈哈哈」这种没有话题量；但短约局句要放行（见 _SHORT_CALL_RE）
+            if len(body) < 2 or not DaFeiYuBotCore._SHORT_CALL_RE.search(body):
+                return False
         if body.startswith("/"):
             return False  # 未识别的指令，不是话题
         if body.startswith("<"):

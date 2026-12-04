@@ -1306,7 +1306,34 @@ class DaFeiYuBrain:
             "拿不准就写 NO。"
         )
         raw = _inspect_image_with_zhipu(image_path, prompt=prompt) or ""
+        if not raw and settings.has_valid_api_key:
+            # 以前智谱一超时就直接「识图没结果」：图她压根没看见，摘要也落不了库，
+            # 历史里只剩空的 content（2026-12-04 18:41 那张夸克下载截图就是这样，
+            # 群里正在聊 GTA6 能不能跑，她全程没反应）。跟 summarize_image 同一套回退口径，
+            # 只在她没看成的时候多花一次便宜的视觉描述。
+            try:
+                data_url = _encode_image_data_url(image_path)
+                resp = self._get_vision_client().chat.completions.create(
+                    model=settings.DEEPSEEK_VISION_MODEL,
+                    messages=[
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": prompt + "（只按上面格式输出，不要寒暄）"},
+                                {"type": "image_url", "image_url": {"url": data_url, "detail": "high"}},
+                            ],
+                        }
+                    ],
+                    max_tokens=700,
+                )
+                body = " ".join(strip_think(resp.choices[0].message.content or "").split()).strip()
+                if body:
+                    raw = body
+                    logger.info("👁️ 纯图判定：智谱没看成，改用 DeepSeek 原生视觉 (%d字)", len(body))
+            except Exception as exc:
+                logger.warning("纯图判定的原生视觉回退也失败: %s", exc)
         if not raw:
+            logger.info("🙈 纯图判定：智谱和原生视觉都没看成这张图（%s），按没话说处理", image_path.name)
             return False, "", "识图没结果"
         # 识图函数会把换行压成空格，模型也常自己写成「第一行：… 第二行：NO」。
         # 所以不按行解析：整段里找最后一个 YES/NO 当结论，前面全是「图里是什么」。
