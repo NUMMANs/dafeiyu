@@ -1241,23 +1241,46 @@ class DaFeiYuBrain:
         if not desc and settings.has_valid_api_key:
             try:
                 data_url = _encode_image_data_url(image_path)
-                resp = self._get_vision_client().chat.completions.create(
-                    model=settings.DEEPSEEK_VISION_MODEL,
-                    messages=[
+                # deepseek-flash 是带思考的模型：reasoning token 和正文共用 max_tokens。
+                # 2026-12-04 18:41、2026-12-05 20:48 两次回退都是 HTTP 200，但 600 个 token
+                # 全被思考吃掉、content 是空串 → 摘要没写成，历史里仍然是空的（等于白打一枪）。
+                # 跟 `_create` 同一套：能关思考就关，网关不认这个参数就把 max_tokens 加到够用。
+                vparams: dict = {
+                    "model": settings.DEEPSEEK_VISION_MODEL,
+                    "messages": [
                         {
                             "role": "user",
                             "content": [
-                                {"type": "text", "text": ask + "（只输出描述，不要寒暄）"},
+                                {"type": "text", "text": ask + "（只输出描述，不要寒暄，不要思考过程）"},
                                 {"type": "image_url", "image_url": {"url": data_url, "detail": "high"}},
                             ],
                         }
                     ],
-                    max_tokens=600,
-                )
+                    "max_tokens": 700,
+                }
+                resp = None
+                if self._thinking_off_supported:
+                    try:
+                        resp = self._get_vision_client().chat.completions.create(
+                            **vparams, extra_body={"thinking": {"type": "disabled"}}
+                        )
+                    except Exception as exc:
+                        if not _looks_like_param_rejection(exc):
+                            raise
+                        self._thinking_off_supported = False
+                        logger.warning("视觉网关不支持关闭思考，已降级为加大 max_tokens: %s", exc)
+                if resp is None:
+                    vparams["max_tokens"] = 1800
+                    resp = self._get_vision_client().chat.completions.create(**vparams)
                 body = " ".join(strip_think(resp.choices[0].message.content or "").split()).strip()
                 if body:
                     desc = body
                     logger.info("👁️ 智谱没给正文，改用 DeepSeek 原生视觉补图片摘要 (%d字)", len(body))
+                else:
+                    logger.warning(
+                        "原生视觉补摘要返回空正文（finish_reason=%s），这张图历史里仍然没有摘要",
+                        getattr(resp.choices[0], "finish_reason", "?"),
+                    )
             except Exception as exc:
                 logger.warning("原生视觉补图片摘要也失败: %s", exc)
         if not desc:

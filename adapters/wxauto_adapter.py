@@ -41,6 +41,11 @@ WXID_PREFIX_RE = re.compile(r"^[a-zA-Z0-9_-]+:\s*\n?")
 # 别再加回来——要提速只能调 `BUBBLE_GAP_*`，不能拿气泡划分换。
 _BUBBLE_SOFT_DEADLINE_SEC = 12.0
 
+# 同一条群消息被重复回调的判定窗口。2026-12-05 08:14 那次 /投喂 一共回调 6 次，
+# 每次间隔 11~14 秒（= 开口前 12 秒 + 发送 1.5 秒），所以窗口要明显大于一轮回复耗时；
+# 只按控件 id + 内容指纹判，真人重发同一句话是另一个控件，不会被吃。
+_REDELIVERY_WINDOW_SEC = 180.0
+
 
 class WxAutoAdapter:
     """
@@ -72,6 +77,11 @@ class WxAutoAdapter:
         # 会让这个集合一直是空的 → 主动冒泡全天被跳过。聊天记录里有过消息的群同样说明群名是真的，
         # 所以启动时用 db 回填一次。
         self._seen_groups: set[str] = set()
+        # 同一条消息被重复投递的指纹（群名, 控件 id, 内容 hash）→ 最近一次投递时间。
+        # 2026-12-05 08:14 一次 /投喂 被回调了 6 次：群里连发 6 条一样的「🍚 谢了…」，
+        # 饱食度也被喂了 6 次（43→65→87→100）。微信侧只发了一条，是我们自己发完消息、
+        # 窗口刷新后 wechatauto 又把上一条群消息回调了一遍。
+        self._delivery_seen: dict[tuple[str, str, str], float] = {}
         try:
             for g in self.groups:
                 if pet_engine.last_message_ts((g or "").strip()) > 0:
@@ -458,10 +468,39 @@ class WxAutoAdapter:
             elif resp.voice_only and self._is_allowed_group(group_name):
                 self._send_bubbles(wx, resp.get_bubbles(), group_name, "语音回退")
 
+    def _is_redelivered(self, group_name: str, msg) -> bool:
+        """
+        这条消息是不是「刚刚已经处理过的同一条」被重复投递。
+
+        为什么按控件 id 去重、而不是按「同一句话」去重：群里一天会有人连发好几个「？」，
+        按内容去重会把真话吃掉。消息控件在窗口里是同一个元素，runtimeid 稳定，
+        重复投递时 id + 内容指纹完全一致；真正新发的消息是另一个控件，id 一定不同。
+        窗口滚动导致控件重建时 id 会变，hash 也就跟着变，不会误伤新消息。
+        """
+        mid = getattr(msg, "id", None)
+        if mid is None:
+            return False
+        key = (group_name, str(mid), str(getattr(msg, "hash", "") or ""))
+        now = time.time()
+        if len(self._delivery_seen) > 400:
+            self._delivery_seen = {k: v for k, v in self._delivery_seen.items() if now - v < _REDELIVERY_WINDOW_SEC}
+        last = self._delivery_seen.get(key)
+        self._delivery_seen[key] = now
+        return last is not None and (now - last) < _REDELIVERY_WINDOW_SEC
+
     def _dispatch_message(self, group_name: str, msg, chat, wx=None) -> None:
         # 白名单硬校验：不在配置里的会话一律不处理（不回复、不记历史、不冒泡）
         if not self._is_allowed_group(group_name):
             self._reject_group(group_name, "接收消息")
+            return
+        # 重复投递：窗口刷新/我们自己刚发完消息时，同一条群消息会被回调第二遍、第三遍…
+        # 必须在记历史之前拦住，否则历史里会出现好几条一样的群消息，还会重复喂饭、重复刷屏。
+        if self._is_redelivered(group_name, msg):
+            logger.warning(
+                "[%s] 🔁 同一条消息被重复投递，已跳过: %s",
+                group_name,
+                str(getattr(msg, "content", "") or "")[:40].replace("\n", " "),
+            )
             return
         # 收到过消息 = 这个群名在微信里确实存在，可以放心主动发言
         self._seen_groups.add(group_name.strip())
