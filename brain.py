@@ -713,6 +713,25 @@ def _encode_image_data_url(image_path: Path) -> str:
     return f"data:{mime};base64,{b64}"
 
 
+# 微信「实况图」是私有容器（.wxgf / .wxam，文件头就是 b"wxgf"）：PIL 打不开，
+# 智谱和 DeepSeek 都直接 400，本机也没有 ffmpeg 抽静态帧。2026-12-05 19:49、
+# 2026-12-06 21:51 两次都是白打两次视觉调用、历史 content 留空，
+# 下次有人问起这张图她只能装失忆。所以认格式、不硬试，历史里先记一句占位。
+_UNDECODABLE_IMAGE_EXT = {".wxgf", ".wxam"}
+UNDECODABLE_IMAGE_NOTE = "[发了一张微信实况图，这个格式这边打不开，只看到是张图，画面没看清]"
+
+
+def is_undecodable_image(image_path: Path) -> bool:
+    """微信实况图这类本机解不开的图：按扩展名或文件头判，别拿去喂视觉模型。"""
+    try:
+        if image_path.suffix.lower() in _UNDECODABLE_IMAGE_EXT:
+            return True
+        with open(image_path, "rb") as fh:
+            return fh.read(4) == b"wxgf"
+    except OSError:
+        return False
+
+
 _THINK_BLOCK_RE = re.compile(r"<think\b[^>]*>.*?</think\s*>", re.I | re.S)
 _THINK_OPEN_RE = re.compile(r"<think\b[^>]*>", re.I)
 _THINK_ANY_RE = re.compile(r"</?(?:think|answer)\b[^>]*>", re.I)
@@ -1218,6 +1237,11 @@ class DaFeiYuBrain:
         """
         if not image_path.is_file():
             return None
+        if is_undecodable_image(image_path):
+            logger.info(
+                "🙈 %s 是微信实况图（wxgf/wxam），本机解不开，历史里先记一句占位", image_path.name
+            )
+            return UNDECODABLE_IMAGE_NOTE
         # 提示词要「抄细节」，不是「概括」。2026-12-03 18:42 那次只回 23 字
         # 「系统详情截图，显示电脑型号、配置等信息。」——原话就要求「一两句简洁」，
         # 模型照做了，于是型号/CPU/显卡/内存一个没留下，后面两轮全靠编。
@@ -1227,7 +1251,8 @@ class DaFeiYuBrain:
             "2. 再把图里**能核实的具体信息原样抄下来**：型号、配置（CPU/显卡/内存/硬盘）、"
             "版本号、价格、金额、日期、数量、名称、界面上的关键文字和按钮；\n"
             "3. 是表格/清单/配置单就逐项列，别归纳成「若干」「等配置」；\n"
-            "4. 看不清或图里没有的写「未见」，不要猜、不要补；\n"
+            "4. 看不清的关键字写「未见」，不要猜、不要补；但**图里根本没有的字段直接不提**——"
+            "普通照片、场景照、聊天截图不要套参数清单，别为了凑格式写一串「型号：未见 CPU：未见」；\n"
             "5. 普通照片（人、猫狗、风景、游戏画面）1~2 句就够；"
             "截图/表格/配置单/聊天记录可以写到 200 字。"
         )
@@ -1304,6 +1329,9 @@ class DaFeiYuBrain:
         """
         if not image_path.is_file():
             return False, "", "图片文件不存在"
+        if is_undecodable_image(image_path):
+            logger.info("🎬 %s 是微信实况图（wxgf/wxam），解不开，这轮不接、只留占位", image_path.name)
+            return False, "", "格式不支持"
         if not settings.ZHIPU_API_KEY:
             # 没有免费视觉就没法「先看再判」：退回老行为，让回复路径自己用原生视觉看
             return True, "", "无视觉密钥，按老逻辑接"

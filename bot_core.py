@@ -1727,9 +1727,18 @@ class DaFeiYuBotCore:
 
         summary 已经拿到（纯图判定时顺带识过图）就直接写，不再花一次视觉调用。
         """
-        if not summary and not settings.ZHIPU_API_KEY:
-            return
         if not image_path.is_file():
+            return
+        # 微信实况图（wxgf）本机解不开：不管有没有视觉密钥都先写一句占位，
+        # 免得历史里留一条空 content（2026-12-05 19:49、12-06 21:51 两次都是空），
+        # 后面有人问起这张图她只能装失忆。
+        if not summary and brain.is_undecodable_image(image_path):
+            logger.info("🙈 %s 是实况图，历史里写一句占位（不花视觉调用）", image_path.name)
+            pet_engine.update_history_content_by_image(
+                group_id, str(image_path), brain.UNDECODABLE_IMAGE_NOTE
+            )
+            return
+        if not summary and not settings.ZHIPU_API_KEY:
             return
         if summary:
             pet_engine.update_history_content_by_image(group_id, str(image_path), summary)
