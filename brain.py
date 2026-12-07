@@ -1607,7 +1607,10 @@ class DaFeiYuBrain:
                 life_hint = daily_life.question_hint(text)
                 # 被问时素材只给最近两段：摆三五条在眼前，它就会一口气全念出来，
                 # 变成「中午…下午…晚上…」的行程汇报。念不全反而更像聊天。
-                life_note = daily_life.context_line(max_items=2 if life_hint else 3)
+                # 2026-12-08：没人问时 3 → 1。12-07 21:06 被问「你还知道派派呢」，
+                # 她答完顺手套了一条「我下午刚熬完一把大乱斗，两队友挂机，气还没消」——
+                # 摆三条在眼前，她总会挑一条贴上去。只留最近一件，贴也贴不了多远。
+                life_note = daily_life.context_line(max_items=2 if life_hint else 1)
                 if not life_note and settings.LIFE_GENERATE_INLINE:
                     # 只在这台机器整夜没跑成夜间任务、临时把 LIFE_GENERATE_INLINE 打开时
                     # 才现编（默认关）：正常情况下今天的生活线在 0:45 已经落盘了。
