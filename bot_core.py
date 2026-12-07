@@ -18,7 +18,7 @@ from agent_tools import (
     send_existing_file,
     write_local_file,
 )
-from brain import brain, split_human_bubbles
+from brain import UNDECODABLE_IMAGE_NOTE, brain, is_undecodable_image, split_human_bubbles
 from config import BASE_DIR, settings, DATA_DIR
 import daily_life
 from dsh_bridge import is_dsh_available, list_dsh_jobs, submit_dsh_job
@@ -1732,10 +1732,10 @@ class DaFeiYuBotCore:
         # 微信实况图（wxgf）本机解不开：不管有没有视觉密钥都先写一句占位，
         # 免得历史里留一条空 content（2026-12-05 19:49、12-06 21:51 两次都是空），
         # 后面有人问起这张图她只能装失忆。
-        if not summary and brain.is_undecodable_image(image_path):
+        if not summary and is_undecodable_image(image_path):
             logger.info("🙈 %s 是实况图，历史里写一句占位（不花视觉调用）", image_path.name)
             pet_engine.update_history_content_by_image(
-                group_id, str(image_path), brain.UNDECODABLE_IMAGE_NOTE
+                group_id, str(image_path), UNDECODABLE_IMAGE_NOTE
             )
             return
         if not summary and not settings.ZHIPU_API_KEY:
