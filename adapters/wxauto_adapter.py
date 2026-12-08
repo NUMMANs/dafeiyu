@@ -46,6 +46,18 @@ _BUBBLE_SOFT_DEADLINE_SEC = 12.0
 # 只按控件 id + 内容指纹判，真人重发同一句话是另一个控件，不会被吃。
 _REDELIVERY_WINDOW_SEC = 180.0
 
+# 命令类消息（`/投喂` `/摸鱼` `/状态` …）额外按「同群 + 同人 + 同一句」兜一层。
+# 为什么单靠控件 id 拦不住（2026-12-08 23:18~23:24 实测）：`msg.id` 取的是
+# `control.runtimeid`，我们一发出消息微信窗口就刷新，控件被重建、runtimeid 跟着变，
+# 指纹一次都对不上 —— 那天晚上同一个 `/投喂` 连回 10 次，群里刷了 10 条一样的
+# 「🍚 谢了…」，饱食度 46→100、心情 25→100、好感度 87→100，DB 里也留了 10 对重复行。
+# 命令是幂等的状态变更（喂饭、摸鱼、查状态），真人 2 分钟内把同一句命令发两遍
+# 没有意义，所以只对这一类按内容去重；普通聊天一个字都不按内容去重
+# （群里一天好几个「？」，按内容去重会把真话吃掉）。
+# 窗口从「第一次见到」起算、不随命中往后滚，否则 13 秒一轮的自循环永远出不去。
+_REDELIVERY_CMD_WINDOW_SEC = 120.0
+_CMD_ONLY_RE = re.compile(r"^[/／][^\s]{1,12}$")
+
 
 class WxAutoAdapter:
     """
@@ -82,6 +94,10 @@ class WxAutoAdapter:
         # 饱食度也被喂了 6 次（43→65→87→100）。微信侧只发了一条，是我们自己发完消息、
         # 窗口刷新后 wechatauto 又把上一条群消息回调了一遍。
         self._delivery_seen: dict[tuple[str, str, str], float] = {}
+        # 命令类消息的内容指纹（群名, 发送者, 内容）→ 第一次见到的时间（不滚动）。
+        # 控件 runtimeid 在窗口刷新后会变，只有这一层能拦住「发完自己的消息又把上一条
+        # 群命令读一遍」的自循环（2026-12-08 23:18 连回 10 次 /投喂）。
+        self._delivery_cmd_seen: dict[tuple[str, str, str], float] = {}
         try:
             for g in self.groups:
                 if pet_engine.last_message_ts((g or "").strip()) > 0:
@@ -472,16 +488,32 @@ class WxAutoAdapter:
         """
         这条消息是不是「刚刚已经处理过的同一条」被重复投递。
 
-        为什么按控件 id 去重、而不是按「同一句话」去重：群里一天会有人连发好几个「？」，
-        按内容去重会把真话吃掉。消息控件在窗口里是同一个元素，runtimeid 稳定，
-        重复投递时 id + 内容指纹完全一致；真正新发的消息是另一个控件，id 一定不同。
-        窗口滚动导致控件重建时 id 会变，hash 也就跟着变，不会误伤新消息。
+        按控件 id 去重、而不是按「同一句话」去重：群里一天会有人连发好几个「？」，
+        按内容去重会把真话吃掉。但控件 id 是 runtimeid，我们自己一发完消息、微信窗口刷新，
+        控件就重建、id 全变，光靠它一次也拦不住（2026-12-08 23:18 那轮验证过）。
+        所以命令类消息（`/投喂` 这种）再按「同群 + 同人 + 同一句」兜一层，
+        窗口从第一次见到起算、不往后滚；普通聊天仍然只认控件 id。
         """
+        now = time.time()
+        content = str(getattr(msg, "content", "") or "").strip()
+        if _CMD_ONLY_RE.match(content):
+            ckey = (group_name, str(getattr(msg, "sender", "") or ""), content)
+            if len(self._delivery_cmd_seen) > 200:
+                self._delivery_cmd_seen = {
+                    k: v for k, v in self._delivery_cmd_seen.items()
+                    if now - v < _REDELIVERY_CMD_WINDOW_SEC
+                }
+            first = self._delivery_cmd_seen.get(ckey)
+            if first is None:
+                self._delivery_cmd_seen[ckey] = now
+            elif (now - first) < _REDELIVERY_CMD_WINDOW_SEC:
+                return True
+            else:
+                self._delivery_cmd_seen[ckey] = now
         mid = getattr(msg, "id", None)
         if mid is None:
             return False
         key = (group_name, str(mid), str(getattr(msg, "hash", "") or ""))
-        now = time.time()
         if len(self._delivery_seen) > 400:
             self._delivery_seen = {k: v for k, v in self._delivery_seen.items() if now - v < _REDELIVERY_WINDOW_SEC}
         last = self._delivery_seen.get(key)
