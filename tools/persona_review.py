@@ -153,11 +153,16 @@ def load_messages(day: date) -> dict[str, list[dict]]:
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     try:
+        # 只取她自己说的（source='chat'）。/命令 的模板话术（/状态 /帮助 /统计…）
+        # 和命令链路里别的 LLM/工具写的正文（/简报 /总结 /写日记 /dsh…）不是她的语言，
+        # 混进来复盘会得出「她话多/爱播报」这种结论，还会被写进人格进化记录。
+        # 老库升级后 source 列默认就是 chat，这里用 COALESCE 兜住万一没有列的数据。
         rows = conn.execute(
             """
             SELECT group_id, sender, role, content, created_ts
             FROM chat_history
             WHERE created_ts >= ? AND created_ts < ?
+              AND COALESCE(source, 'chat') = 'chat'
             ORDER BY id ASC
             """,
             (start, end),

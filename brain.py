@@ -1013,8 +1013,14 @@ def _select_l3_history(recent_history: list[dict], sender: str, text: str) -> li
     - L3_INJECT_ALL=0 时退回老行为：只带最近 L3_HISTORY_LIMIT 条。
     末尾刚落库的「当前这句」永远剔除，避免同一条重复出现两次。
     每条都先过 _clean_l3_content（剥 wxid 前缀、精简 XML 卡片、截断超长文本）。
+
+    source != chat 的行（/命令 的模板话术、命令链路里别的 LLM/工具写的正文）
+    在这里再兜一道直接剔除：那些字不是她决定的，注入进来她会当成「我刚说过」，
+    接着顺着模板腔说话。查询层已经默认过滤，这里防的是调用方传了全量历史。
     """
-    items = list(recent_history or [])
+    items = [
+        m for m in (recent_history or []) if (m.get("source") or "chat") == "chat"
+    ]
     if (
         items
         and items[-1].get("role") == "user"

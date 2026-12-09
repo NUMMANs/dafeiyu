@@ -27,7 +27,7 @@ import link_reader
 from memory import estimate_tokens, memory_store
 import metrics
 from persona_runtime import emotion_sm, heartflow, slang_book
-from pet_engine import PetStatus, pet_engine, progress_bar
+from pet_engine import SOURCE_COMMAND, PetStatus, pet_engine, progress_bar
 from roles.build_card import get_active_persona, get_evolutions, list_personas, set_active_persona
 from safety_guard import (
     assess_danger,
@@ -2020,12 +2020,16 @@ class DaFeiYuBotCore:
             )
             if cmd_resp is not None:
                 self._cancel_pending(group_id)
+                # 命令回复落库但标成 command：模板话术和命令里别的 LLM 写的正文
+                # （/简报 /总结 /写日记 /dsh…）不是她的语言，不能算「她说过」，
+                # 后续 L3 注入、人格评判、夜间 L1/L2 素材都会按 source 把它剔掉。
                 pet_engine.append_history(
                     group_id=group_id,
                     sender=settings.BOT_NAME,
                     role="assistant",
                     content=cmd_resp.text,
                     sticker_url=cmd_resp.sticker_url,
+                    source=SOURCE_COMMAND,
                 )
                 return cmd_resp
 
@@ -2793,7 +2797,9 @@ class DaFeiYuBotCore:
         - 摘要失败就中止，宁可下一天再试，也不删没有留底的消息；
         - 摘要写成一条 important 记忆进 L1，压缩掉的内容以后仍能被召回。
         """
-        rows = pet_engine.list_history(group_id)
+        # 压缩要看到全部行（含 /命令 回复）：它们占库不占脑子，一并归档+删除；
+        # 但生成摘要时只喂她自己说的话，命令话术不进 L1 会话摘要。
+        rows = pet_engine.list_history(group_id, sources=None)
         total = sum(estimate_tokens(r.get("content") or "") for r in rows)
         limit = settings.L3_CONTEXT_LIMIT_TOKENS
         result: dict = {"rows": len(rows), "tokens": total, "limit": limit, "deleted": 0, "summary": ""}
@@ -2841,25 +2847,34 @@ class DaFeiYuBotCore:
                 logger.warning("[%s] L3 压缩中止：原文归档失败（%s），未删除任何消息", group_id, exc)
                 break
 
-            summary = brain.summarize_l3_history(chunk, group_id=group_id)
-            if not summary:
-                logger.warning("[%s] L3 压缩中止：摘要生成失败，未删除任何消息（原文已存 %s）", group_id, archive_path.name)
-                break
+            summary = ""
+            speech_chunk = [r for r in chunk if (r.get("source") or "chat") == "chat"]
+            if speech_chunk:
+                summary = brain.summarize_l3_history(speech_chunk, group_id=group_id)
+                if not summary:
+                    logger.warning(
+                        "[%s] L3 压缩中止：摘要生成失败，未删除任何消息（原文已存 %s）",
+                        group_id,
+                        archive_path.name,
+                    )
+                    break
 
             deleted = pet_engine.delete_history_ids([int(r["id"]) for r in chunk])
             chunk_tokens = sum(estimate_tokens(r.get("content") or "") for r in chunk)
             total -= chunk_tokens
             result["deleted"] += deleted
-            summaries.append(summary)
+            if summary:
+                summaries.append(summary)
             compressible = compressible[len(chunk) :]
 
-            memory_store.remember(
-                text=f"L3会话摘要 {first_ts}~{last_ts}：{summary}",
-                level="important",
-                tags=["会话摘要", "旧聊天"],
-                source="group",
-                group_id=group_id,
-            )
+            if summary:
+                memory_store.remember(
+                    text=f"L3会话摘要 {first_ts}~{last_ts}：{summary}",
+                    level="important",
+                    tags=["会话摘要", "旧聊天"],
+                    source="group",
+                    group_id=group_id,
+                )
             logger.info(
                 "[%s] L3 压缩一批：%s ~ %s，归档 %s，删除 %d 条，剩余约 %d tk",
                 group_id,

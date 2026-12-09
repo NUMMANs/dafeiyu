@@ -121,6 +121,12 @@ PY tools/nightly_memory.py prune --dupes --meta --apply      # 确认清单没�
 | L2 日记 | `memory.render_diary_context` | `DIARY_INJECT_ON`、`DIARY_DAYS`、`DIARY_MAX_ITEMS`、`DIARY_ITEM_CHARS`、`DIARY_MAX_CHARS` |
 | L3 注文 + 「你今天」 | `brain._build_turn_context` | `L3_INJECT_ON`、`L3_NOTE_MAX_ITEMS`、`L3_NOTE_MAX_CHARS`、`LIFE_INJECT_ON` |
 
+**会话层另有一条硬口径（2026-12-09）**：`chat_history.source='command'` 的行不注入。
+`/状态` `/帮助` `/统计` 的模板话术、`/简报` `/总结` `/写日记` `/dsh` 里别的 LLM/工具写的正文，
+落库时都标成 command，`brain._select_l3_history` 会整条剔掉——那些字不是她决定的，
+注入进来她会当成「我刚说过」，下一句就顺着模板腔走。控制台仍能看到这些回复，
+那是 `web_server.api_history` 显式要了全量，别把这条当成「命令没记录」。
+
 「你今天」那块（`life_note`，`brain.py` 约 1280–1307 行）由 `daily_life.context_line` 提供，
 最多 2~3 条已发生的事，让她回答「在干嘛」时跟半小时前群里说过的话对得上。**归你管**：
 如果她开始没头没脑讲自己的日子、或者把生活清单念出来，就先关 `LIFE_INJECT_ON` 或让条数变少。
@@ -227,6 +233,12 @@ PY tools/nightly_memory.py prune --dupes --meta --apply      # 确认清单没�
    PY tools/nightly_memory.py groups                       # 跳过 test_ 与 qq_group: 开头的测试群
    PY tools/nightly_memory.py digest --group <群> --day $DAY   # 输出「[空]」就跳过
    ```
+
+   **`digest` 已经不输出 `/命令` 的回复了**（2026-12-09）：`/状态` `/帮助` `/统计` 这类
+   模板话术、`/简报` `/总结` `/写日记` `/dsh` 里别的 LLM/工具写的正文，都标成
+   `source=command`，不会出现在素材里。别去找、也别手动从库里捞回来——
+   那些字不是她决定的，混进提炼会让 L1 写下「她爱念养殖报告」这种假事实。
+   人格复盘（第 3 步 `persona_review`）同样按 `source` 过滤，只复盘她自己说的话。
 
    从素材里提炼最多 **6 条**「以后还用得上」的事实，每条 ≤40 字：
 

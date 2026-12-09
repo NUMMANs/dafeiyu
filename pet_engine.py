@@ -1,3 +1,4 @@
+import logging
 import re
 import sqlite3
 import threading
@@ -10,6 +11,7 @@ from typing import Any
 from config import DATA_DIR
 
 DB_PATH = DATA_DIR / "dafeiyu.db"
+logger = logging.getLogger("dafeiyu.pet")
 
 _THINK_BLOCK_RE = re.compile(r"<think\b[^>]*>.*?</think\s*>", re.I | re.S)
 _THINK_OPEN_RE = re.compile(r"<think\b[^>]*>", re.I)
@@ -105,6 +107,24 @@ def _caption_cap() -> int:
         return 400
 
 
+# chat_history.source：这一行的话是谁「决定」的。
+#   chat    = 大肥鱼自己的 LLM 组织出来的话（默认，也是唯一算「她说过」的）
+#   command = /命令 链路产出的文字：模板话术（/状态 /投喂 /帮助…），以及命令里
+#             别的 LLM/工具写的正文（/简报 /总结 /写日记 /dsh…）
+# 用户 2026-12-09 明确要求：命令触发的话不是她的语言，不计入 L3 注入与人格评判。
+# 所以默认查询只取 chat；控制台/审计要看全部时显式传 sources=None。
+SOURCE_CHAT = "chat"
+SOURCE_COMMAND = "command"
+SPEECH_SOURCES: tuple[str, ...] = (SOURCE_CHAT,)
+
+
+def _source_clause(sources: tuple[str, ...] | None) -> tuple[str, tuple[str, ...]]:
+    """把 sources 转成 SQL 片段。None = 不过滤（给控制台/审计用）。"""
+    if not sources:
+        return "", ()
+    return " AND source IN (" + ",".join("?" * len(sources)) + ")", tuple(sources)
+
+
 class PetEngine:
     """大肥鱼养成数值与群友记忆引擎（SQLite 持久化）"""
 
@@ -154,10 +174,19 @@ class PetEngine:
                     content TEXT NOT NULL,
                     image_path TEXT,
                     sticker_url TEXT,
-                    created_ts REAL NOT NULL
+                    created_ts REAL NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'chat'
                 )
                 """
             )
+            # 老库补列：2026-12-09 之前没有 source，一律当「她自己说的话」（chat）。
+            cols = {row[1] for row in cur.execute("PRAGMA table_info(chat_history)").fetchall()}
+            if "source" not in cols:
+                cur.execute(
+                    "ALTER TABLE chat_history ADD COLUMN source TEXT NOT NULL DEFAULT 'chat'"
+                )
+                logger.info("chat_history 补上 source 列（历史行默认 chat）")
+
             cur.execute("SELECT id FROM pet_state WHERE id = 1")
             if cur.fetchone() is None:
                 cur.execute(
@@ -362,14 +391,17 @@ class PetEngine:
         content: str,
         image_path: str | None = None,
         sticker_url: str | None = None,
+        source: str = SOURCE_CHAT,
     ) -> None:
+        """写一条会话历史。source=command 表示这不是她自己决定的语言（见文件头注释）。"""
         with self._lock:
             self._conn.execute(
                 """
-                INSERT INTO chat_history (group_id, sender, role, content, image_path, sticker_url, created_ts)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO chat_history
+                    (group_id, sender, role, content, image_path, sticker_url, created_ts, source)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (group_id, sender, role, content, image_path, sticker_url, time.time()),
+                (group_id, sender, role, content, image_path, sticker_url, time.time(), source),
             )
             self._conn.commit()
 
@@ -410,17 +442,27 @@ class PetEngine:
         except (TypeError, ValueError, IndexError):
             return 0
 
-    def get_recent_history(self, group_id: str, limit: int = 12) -> list[dict[str, Any]]:
+    def get_recent_history(
+        self,
+        group_id: str,
+        limit: int = 12,
+        sources: tuple[str, ...] | None = SPEECH_SOURCES,
+    ) -> list[dict[str, Any]]:
+        """最近几条历史。默认只取「她自己说的」——命令模板话术不算（2026-12-09）。"""
+        clause, extra = _source_clause(sources)
         with self._lock:
             rows = self._conn.execute(
                 """
-                SELECT sender, role, content, image_path, sticker_url, created_ts
+                SELECT sender, role, content, image_path, sticker_url, created_ts, source
                 FROM chat_history
                 WHERE group_id = ?
+                """
+                + clause
+                + """
                 ORDER BY id DESC
                 LIMIT ?
                 """,
-                (group_id, limit),
+                (group_id, *extra, limit),
             ).fetchall()
             return [dict(r) for r in reversed(rows)]
 
@@ -430,22 +472,28 @@ class PetEngine:
         start_ts: float,
         end_ts: float,
         limit: int = 3000,
+        sources: tuple[str, ...] | None = SPEECH_SOURCES,
     ) -> list[dict[str, Any]]:
         """取某时间段内的完整群聊记录（按时间正序），供夜间 L1/L2 用全天素材。
 
         以前夜间养护只取「最近 40 条」，实测 11-25 当天 266 条里只看到 15%，
         上午和下午的内容完全没进提炼视野。这里按逻辑日整段取出来。
+        默认剔除 /命令 产出的文字：那些不是她的语言，不该进夜间提炼与人格复盘。
         """
+        clause, extra = _source_clause(sources)
         with self._lock:
             rows = self._conn.execute(
                 """
-                SELECT sender, role, content, image_path, sticker_url, created_ts
+                SELECT sender, role, content, image_path, sticker_url, created_ts, source
                 FROM chat_history
                 WHERE group_id = ? AND created_ts >= ? AND created_ts < ?
+                """
+                + clause
+                + """
                 ORDER BY id ASC
                 LIMIT ?
                 """,
-                (group_id, start_ts, end_ts, limit),
+                (group_id, start_ts, end_ts, *extra, limit),
             ).fetchall()
             return [dict(r) for r in rows]
 
@@ -490,17 +538,24 @@ class PetEngine:
         limit: int | None = None,
         offset: int = 0,
         newest_first: bool = False,
+        sources: tuple[str, ...] | None = SPEECH_SOURCES,
     ) -> list[dict[str, Any]]:
-        """按 id 顺序取 L3 会话（默认从旧到新），供占用统计与压缩使用。"""
+        """按 id 顺序取 L3 会话（默认从旧到新），供占用统计与压缩使用。
+
+        默认只取她自己说的（source=chat）：/命令 的模板话术与命令链路里别的
+        LLM/工具写的文字不进 L3，避免下一轮把「养殖报告」当成她刚说过的话。
+        控制台要连命令回复一起显示时显式传 sources=None。
+        """
         order = "DESC" if newest_first else "ASC"
+        clause, extra = _source_clause(sources)
         sql = (
-            "SELECT id, sender, role, content, image_path, created_ts "
-            f"FROM chat_history WHERE group_id = ? ORDER BY id {order}"
+            "SELECT id, sender, role, content, image_path, created_ts, source "
+            f"FROM chat_history WHERE group_id = ?{clause} ORDER BY id {order}"
         )
-        args: tuple = (group_id,)
+        args: tuple = (group_id, *extra)
         if limit is not None:
             sql += " LIMIT ? OFFSET ?"
-            args = (group_id, limit, offset)
+            args = (*args, limit, offset)
         with self._lock:
             rows = self._conn.execute(sql, args).fetchall()
         return [dict(r) for r in rows]

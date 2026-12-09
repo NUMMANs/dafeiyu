@@ -53,7 +53,9 @@ def api_status(group_id: str = "大肥鱼模拟群"):
 
 @app.get("/api/history")
 def api_history(group_id: str = "大肥鱼模拟群", limit: int = 30):
-    items = pet_engine.get_recent_history(group_id=group_id, limit=limit)
+    # 控制台要看到全部（含 /命令 的回复），所以显式要全量；
+    # 模型侧的 L3 注入走 pet_engine 默认的 speech-only，两者口径不同是故意的。
+    items = pet_engine.get_recent_history(group_id=group_id, limit=limit, sources=None)
     for it in items:
         if it.get("image_path"):
             p = Path(it["image_path"])

@@ -53,6 +53,8 @@ def _day_bounds(day: str) -> tuple[float, float]:
 
 def cmd_digest(args: argparse.Namespace) -> int:
     start, end = _day_bounds(args.day)
+    # 默认只取她自己说的：/命令 的模板话术与命令链路里别的 LLM/工具写的正文不是她的语言，
+    # 混进素材会让 L1/L2 提炼出「她爱播报养殖报告」这种假事实（2026-12-09）。
     rows = pet_engine.get_history_between(args.group, start, end, limit=args.limit)
     if not rows:
         print(f"[空] {args.group} 在 {args.day} 没有聊天记录")
@@ -112,6 +114,7 @@ def cmd_write(args: argparse.Namespace) -> int:
     profile_count = 0
     if settings.ENABLE_USER_PROFILES:
         candidates = payload.get("profiles")
+        # 画像只从「她自己说的话 + 群友发言」里取证据，命令回复不算（同 digest 口径）
         rows = pet_engine.get_history_between(args.group, start, end)
         profile_count = update_user_profiles(
             args.group, args.day, rows, candidates if isinstance(candidates, list) else None

@@ -467,6 +467,11 @@ uvicorn.run(app, host=settings.WEB_HOST, port=settings.WEB_PORT)
 | L2 | 日记/周结 | `memory.write_diary/generate_weekly_summary` | `data/日记/大肥鱼.jsonl` + `周结_*.md` |
 | L3 | 会话层 | `PetEngine.chat_history` | `data/dafeiyu.db` |
 
+`chat_history` 自 2026-12-09 起有 `source` 列：`chat` = 她自己说的话（默认），
+`command` = `/命令` 的模板话术与命令链路里别的 LLM/工具写的正文。查询默认只取 `chat`
+（`get_recent_history` / `list_history` / `get_history_between` 的 `sources` 参数），
+所以命令回复不进 L3 注入、不进人格复盘、不进夜间 L1/L2 素材；控制台看全量要显式传 `sources=None`。
+
 #### 3.7.1 L1 识海的数据结构
 
 ```json
