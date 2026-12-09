@@ -101,6 +101,8 @@ class DeechoTests(unittest.TestCase):
 
     def _run(self, replies, bubbles):
         client = _Client(replies)
+        # 生产路径里改写走 self._create（关思考链），所以假客户端要挂到 brain 上
+        self.brain._chat_client = client
         out = self.brain._deecho_life(bubbles, client, "deepseek-flash", "肥鱼晚上玩什么", "像群友说话")
         return out, client
 
@@ -111,6 +113,21 @@ class DeechoTests(unittest.TestCase):
         prompt = client.calls[0]["messages"][0]["content"]
         self.assertIn(ECHO, prompt)
         self.assertIn(DETAIL, prompt)
+
+    def test_rewrite_call_leaves_room_for_thinking(self):
+        # 2026-12-09 两次静默的真凶：max_tokens=120 全被 reasoning 吃掉，content 空串。
+        # 这条钉住「改写必须关思考、并且给够正文空间」。
+        _out, client = self._run([REWRITTEN], [ECHO])
+        call = client.calls[0]
+        self.assertGreaterEqual(call["max_tokens"], 200)
+        self.assertEqual(call["extra_body"]["thinking"]["type"], "disabled")
+
+    def test_echo_with_own_words_is_not_blocked(self):
+        # 抄了原文但自己也说了 12 字以上：那是拿这件事当话题，不是贴备忘录（12-09 误伤）
+        bubble = f"我一没打游戏二没吃东西，就{DETAIL}"
+        out, client = self._run(["不该被调用"], [bubble])
+        self.assertEqual(out, [bubble])
+        self.assertEqual(client.calls, [])
 
     def test_rewrite_that_still_echoes_is_dropped(self):
         out, _client = self._run(["最后连汤一起喝了"], [ECHO, "晚上啊看你们，人齐我就上号"])
@@ -127,6 +144,18 @@ class DeechoTests(unittest.TestCase):
         self.assertEqual(len(out), 1)
         self.assertIn("烧鹅饭听着就香", out[0])
         self.assertNotIn("冷水下锅", out[0])
+
+    def test_echo_with_trailing_glue_keeps_the_head(self):
+        # 抄段后面只跟了个「就」这种挂钩词，不能再整条撤掉（12-09 的静默就是这么来的）
+        bubble = f"一天在家待着啥也没干，就{DETAIL}"
+        out, _client = self._run([""], [bubble])
+        self.assertEqual(out, ["一天在家待着啥也没干"])
+
+    def test_echo_at_head_keeps_her_own_tail(self):
+        # 抄段在开头、后面是她自己的反应：留她自己那句
+        bubble = f"{DETAIL}，我人都看傻了，没缓过来"
+        out, _client = self._run([""], [bubble])
+        self.assertEqual(out, ["我人都看傻了，没缓过来"])
 
     def test_clean_bubbles_cost_no_extra_call(self):
         out, client = self._run(["不该被调用"], ["我也在纠结玩什么", "原神吧"])

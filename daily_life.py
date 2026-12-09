@@ -708,7 +708,18 @@ def _slot_sentence(slot: dict) -> str:
 
 # 连续多少个字一字不差才算「照抄」。8 个字大约是一句话的骨架，
 # 短于这个长度的巧合重合太常见（「然后就没有了」之类），不值得拦。
+# 没往上调：2026-12-01 那次事故只对上「最后连汤一起喝了」这 8 个字，
+# 调到 10 就直接漏过去了。
 _ECHO_MIN_CHARS = 8
+
+# 但「抄了原文 + 自己也说了够多」不算贴备忘录，那是拿这件事当话题开口。
+# 2026-12-09 10:26 她答「咋了咋了，我一没打游戏二没吃东西，就刷到有人把泡面扣在暖气片上」：
+# 对上 13 字、自己的话 16 字，被整条拦住、一个字的回应都没发出去——这是误伤。
+# 所以门槛放到「自己的话不足 12 字」才拦：真正贴备忘录的，自己几乎没说话。
+_ECHO_MIN_OWN_CHARS = 12
+
+# 剪照抄段时，跟在后面的零碎（「…焖」这种半截尾巴）允许一起剪掉的字数。
+_ECHO_TAIL_SLACK = 6
 
 
 def _squash(text: str) -> str:
@@ -761,9 +772,43 @@ def verbatim_source(text: str, min_chars: int = _ECHO_MIN_CHARS) -> str:
             squashed = _squash(source)
             if len(squashed) < min_chars:
                 continue
-            if len(_longest_common(probe, squashed)) >= min_chars:
-                return source
+            hit = _longest_common(probe, squashed)
+            if len(hit) < min_chars:
+                continue
+            # 抄了原文、但自己说的话也够多：她在拿这件事当话题，不是在贴备忘录。
+            # 2026-12-09 10:07/10:26 连着两轮被整条拦掉，都是这一条没留余地。
+            if len(probe) - len(hit) >= _ECHO_MIN_OWN_CHARS:
+                continue
+            return source
     return ""
+
+
+# 剪完抄段后挂在句尾的挂钩词：留着就是「…二没吃东西，就」这种半截话。
+_DANGLING_TAIL = (
+    "然后", "结果", "后来", "所以", "而且", "反正", "但是", "可是", "不过", "再说",
+    "就", "才", "又", "还", "都", "也", "再", "要",
+)
+
+
+def _tidy_fragment(text: str) -> str:
+    """把剪剩下的半截话收拾成能自己站住的一句：掐标点、摘掉两头的挂钩词。"""
+    out = (text or "").strip()
+    for _ in range(3):
+        out = out.strip(" ，。、；：,.;:-~～…")
+        trimmed = False
+        for word in _DANGLING_TAIL:
+            if out.endswith(word):
+                out = out[: -len(word)]
+                trimmed = True
+                break
+        for word in ("然后", "结果", "后来", "所以", "而且", "反正", "但是", "可是", "不过", "再说", "就", "才"):
+            if out.startswith(word) and len(out) > len(word) + 4:
+                out = out[len(word) :]
+                trimmed = True
+                break
+        if not trimmed:
+            break
+    return out.strip(" ，。、；：,.;:-~～…")
 
 
 def strip_verbatim(text: str, min_chars: int = _ECHO_MIN_CHARS) -> str:
@@ -772,6 +817,10 @@ def strip_verbatim(text: str, min_chars: int = _ECHO_MIN_CHARS) -> str:
     改写（brain._rewrite_life_echo）失败时的退路：整条撤掉太浪费——
     2026-12-03 11:03 那条前半句「烧鹅饭听着就香」本来就是她该说的话，
     被撤掉是因为尾巴抄了备忘录。剪掉抄来的那截、剩下的还算一句人话就留着。
+
+    2026-12-09 放宽了两头（此前要求「抄段必须一字不差一直到句尾」，
+    结果抄段后面跟一个「焖」字就整条撤、整轮静默）：
+    抄段前后哪一边她自己的话更长就留哪一边，挂钩词一并摘掉。
     """
     source = verbatim_source(text)
     if not source:
@@ -780,20 +829,15 @@ def strip_verbatim(text: str, min_chars: int = _ECHO_MIN_CHARS) -> str:
     blocks = [b for b in sm.get_matching_blocks() if b.size >= 4]
     if sum(b.size for b in blocks) < min_chars:
         return ""
-    # 只处理「抄在后面」的情况：抄的那截必须一直到句尾。抄在中间的话，
-    # 剪完会剩下两截硬拼在一起（「烧鹅饭…然后起来就这点了」），不如不发。
-    tail_end = len(text.rstrip(" ，。、；：,.;:-~～"))
-    if blocks[-1].a + blocks[-1].size < tail_end - 1:
+    head = _tidy_fragment(text[: blocks[0].a])
+    tail = _tidy_fragment(text[blocks[-1].a + blocks[-1].size :])
+    picks = [c for c in (head, tail) if len(_squash(c)) >= 6]
+    if not picks:
         return ""
-    keep: list[str] = []
-    pos = 0
-    for b in blocks:
-        keep.append(text[pos : b.a])
-        pos = b.a + b.size
-    keep.append(text[pos:])
-    rest = re.sub(r"\s{2,}", " ", "".join(keep)).strip(" ，。、；：,.;:-~～")
-    # 剩下的得是句能自己站住的话：太短就多半只是个残句（「下锅捞出来全破了」），
-    # 发出去又会被问「咋还有半句话」，不如不发。
+    # 两边都是她自己的话时留长的那边：短的那边多半只剩个「就」。
+    rest = max(picks, key=lambda c: len(_squash(c)))
+    # 剩下的得是句能自己站住的话：太短就多半只是个残句（「下锅捞出来全破了」，
+    # 12-01 群里就是这么被问「咋还有半句话」的），不如不发。
     return rest if len(_squash(rest)) >= 10 else ""
 
 

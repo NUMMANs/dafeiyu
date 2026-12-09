@@ -669,12 +669,18 @@ def finalize_bubbles(
 
 
 def _rewrite_life_echo(
-    client, model: str, asked: str, bubble: str, source: str, voice_hint: str
+    client, model: str, asked: str, bubble: str, source: str, voice_hint: str, *, create=None
 ) -> str:
     """把「照抄今天生活线原句」的那条气泡改写成她自己的话，返回一条新气泡（失败给空串）。
 
     为什么单独问一次、而不是把整轮对话重发一遍：整轮前缀 5 万 tk，
     而这里只需要「改写这一句」的信息量；而且只有真的照抄时才发生，日常零开销。
+
+    2026-12-09 两次「改写没拿出可用的话」的真凶在这里：原来直接走
+    ``client.chat.completions.create(max_tokens=120)``，deepseek-flash 带思考，
+    120 个 token 全被 reasoning 吃掉 → ``finish_reason=length``、content 空串。
+    实测把思考关掉后同样的请求只要十来个 token。所以生产路径统一走类里的
+    ``_create``（它默认 thinking=disabled，还带参数不支持的降级重试）。
     """
     prompt = (
         "你刚在群里说了一句话，其中这条是从你今天的备忘录里**原样抄**出来的：\n"
@@ -688,20 +694,29 @@ def _rewrite_life_echo(
         f"- 口吻：{voice_hint}\n"
         "- 只输出这一条，别的什么都别写。"
     )
+    messages = [{"role": "user", "content": prompt}]
     try:
-        resp = client.chat.completions.create(
-            model=model,
-            messages=[{"role": "user", "content": prompt}],
-            temperature=1.0,
-            max_tokens=120,
-        )
-        text = (resp.choices[0].message.content or "").strip()
+        if create is not None:
+            resp = create(messages, max_tokens=260, temperature=1.0)
+        else:
+            resp = client.chat.completions.create(
+                model=model, messages=messages, temperature=1.0, max_tokens=600
+            )
+        choice = resp.choices[0]
+        text = (choice.message.content or "").strip()
     except Exception as exc:  # noqa: BLE001 - 改写失败不该把整轮回复带崩
         logger.warning("🗓️ 生活线改写失败: %s", exc)
         return ""
     text = strip_think(text)
     text = (text.splitlines()[0] if text else "").strip()
-    return text.strip("「」\"'“”‘’").strip()[:60]
+    text = text.strip("「」\"'“”‘’").strip()[:60]
+    if not text:
+        logger.warning(
+            "🗓️ 生活线改写拿回空正文（finish_reason=%s，思考 %d 字）",
+            getattr(choice, "finish_reason", "?"),
+            len(getattr(choice.message, "reasoning_content", "") or ""),
+        )
+    return text
 
 
 def _encode_image_data_url(image_path: Path) -> str:
@@ -1539,11 +1554,15 @@ class DaFeiYuBrain:
                 out.append(bubble)
                 continue
             logger.info("🗓️ 这条是生活线原文，改成自己的话: %s", bubble[:30])
-            fresh = _rewrite_life_echo(client, model, text, bubble, source, voice_hint)
+            fresh = _rewrite_life_echo(
+                client, model, text, bubble, source, voice_hint, create=self._create
+            )
             if fresh and not daily_life.verbatim_source(fresh):
                 logger.info("🗓️ 改写结果: %s", fresh[:40])
                 out.append(fresh)
             else:
+                if fresh:
+                    logger.info("🗓️ 改写结果还是原文，退一步剪掉: %s", fresh[:40])
                 # 改写没成，退一步：把抄来的那截剪掉，剩下的还给她自己说。
                 # 整条撤掉太浪费——「烧鹅饭听着就香」本来就是她的话，坏的是尾巴。
                 trimmed = daily_life.strip_verbatim(bubble)
