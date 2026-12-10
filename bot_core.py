@@ -330,6 +330,12 @@ class DaFeiYuBotCore:
         self._last_assistant_ts: dict[str, float] = {}
         self._last_bot_reply_ts: dict[str, float] = {}
         self._last_group_activity_ts: dict[str, float] = {}
+        # 「群里的人最后一次说话」——不含她自己发的简报/生活线播报。
+        # 2026-12-10 复盘：19:34 那份简报把 _last_group_activity_ts 顶到 19:34:42，
+        # 19:45:58「今晚有人吗」算出来的冷场只有 676 秒 < TOPIC_GAP_SEC(900)，
+        # 兴趣判定门都没进——群里明明安静了半小时，是她自己的播报把静音计时清零了。
+        # 兴趣判定只认人的动静，所以单独记一份。
+        self._last_human_ts: dict[str, float] = {}
         # L2.5 冷场重开话题的「兴趣判定」：只靠 TOPIC_GAP_SEC 控频，不再有同群冷却/日上限
         # L2/L2.5 去抖队列：群里连续发言时先挂起，等停顿够久再判定（适配器每秒 pop 一次）
         self._pending_trigger: dict[str, dict] = {}
@@ -398,6 +404,13 @@ class DaFeiYuBotCore:
         if not self._last_group_activity_ts.get(group_id):
             ts = pet_engine.last_message_ts(group_id)
             self._last_group_activity_ts[group_id] = ts or now
+        if not self._last_human_ts.get(group_id):
+            try:
+                hts = pet_engine.last_message_ts(group_id, role="user")
+            except TypeError:
+                hts = 0
+            if hts:
+                self._last_human_ts[group_id] = hts
         if not self._last_bot_reply_ts.get(group_id):
             ts = pet_engine.last_message_ts(group_id, role="assistant")
             if ts:
@@ -713,7 +726,10 @@ class DaFeiYuBotCore:
     _SHORT_CALL_RE = re.compile(
         r"(开黑|上号|几黑|来不来|来不|有人(吗|么|不)|谁(玩|来|上)|打两把|冲不冲|一起玩|缺人|队伍缺|"
         r"有无\s*(lol|英雄联盟|王者|瓦|cs|dota)|lol\s*(有无|来|走|吗)|上号吗|"
-        r"今晚(怎么说|咋说|几点|有局|有人)|几点(开|上|打)|几个人|咋说)",
+        r"今晚(怎么说|咋说|几点|有局|有人)|几点(开|上|打)|几个人|咋说|"
+        # 2026-12-10：21:49 MinIon「你们在玩啥」只有 5 个字，一条好好的组局问句被
+        # 「≥6 字才算话题」挡在门外，那晚群里真去开 apex 了她全程没出声。
+        r"玩(啥|什么|会儿|一会)|在玩|开一局|来一把|打一把)",
         re.I,
     )
 
@@ -1952,6 +1968,9 @@ class DaFeiYuBotCore:
         # 先取旧值：下面的赋值会覆盖它，而 L2.5 兴趣判定需要「距上一条消息隔了多久」
         prev_activity_ts = self._last_group_activity_ts.get(group_id, 0.0)
         self._last_group_activity_ts[group_id] = now
+        # 兴趣判定看人的动静（她自己的简报不算），见 __init__ 里 _last_human_ts 的说明
+        prev_human_ts = self._last_human_ts.get(group_id) or prev_activity_ts
+        self._last_human_ts[group_id] = now
         if clean_text:
             emotion_sm.on_user_message(group_id, clean_text)
         if clean_text or image_path:
@@ -2062,7 +2081,7 @@ class DaFeiYuBotCore:
                 if followup_ok:
                     kind = "l2"
                 elif clean_text:
-                    interest_ok, gap_desc = self._interest_gate(group_id, clean_text, now, prev_activity_ts)
+                    interest_ok, gap_desc = self._interest_gate(group_id, clean_text, now, prev_human_ts)
                     if interest_ok:
                         kind = "interest"
 
@@ -2076,7 +2095,7 @@ class DaFeiYuBotCore:
                         quoted_sender,
                         gap_desc,
                         now,
-                        gap_sec=now - prev_activity_ts,
+                        gap_sec=now - prev_human_ts,
                     )
                     return BotResponse(should_reply=False)
 
@@ -2089,7 +2108,7 @@ class DaFeiYuBotCore:
                         # L2 说「不是在接我话」之后，再把机会还给 L2.5：
                         # 冷场后重新开的话题本来就该由兴趣判定接手，不能被 L2 的 NO 直接吞掉
                         interest_ok, gap_desc = self._interest_gate(
-                            group_id, clean_text, now, prev_activity_ts
+                            group_id, clean_text, now, prev_human_ts
                         )
                         if interest_ok:
                             interest_angle = self._interest_judge(group_id, sender, clean_text, gap_desc)

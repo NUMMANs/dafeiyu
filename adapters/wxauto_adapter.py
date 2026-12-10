@@ -495,7 +495,10 @@ class WxAutoAdapter:
         窗口从第一次见到起算、不往后滚；普通聊天仍然只认控件 id。
         """
         now = time.time()
-        content = str(getattr(msg, "content", "") or "").strip()
+        # 2026-12-10 复盘：这里原来只 strip 不去 "wxid_xxx:\n" 前缀，而微信 DB 的群聊文本
+        # 开头常带它 → `_CMD_ONLY_RE` 从第一个字符就对不上，命令指纹整条失效（12-09 三连投喂、
+        # 12-10 五连投喂都没拦住）。必须跟 _dispatch_message 用同一个清洗口径。
+        content = self._clean_group_text(str(getattr(msg, "content", "") or ""))
         if _CMD_ONLY_RE.match(content):
             ckey = (group_name, str(getattr(msg, "sender", "") or ""), content)
             if len(self._delivery_cmd_seen) > 200:
